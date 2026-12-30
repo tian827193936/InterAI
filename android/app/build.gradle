@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.interai.mobile'
+    compileSdk 35
+    buildToolsVersion '34.0.0'
+    defaultConfig {
+        applicationId 'io.interai.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode 7
+        versionName '0.5.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    sourceSets {
+        main.assets.srcDirs = ['../../dist', '../.cache/config']
+    }
+}
+
+dependencies {
+    implementation files('../.cache/libs/okhttp-3.14.9.jar', '../.cache/libs/okio-1.17.5.jar')
+}

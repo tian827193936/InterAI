@@ -1,0 +1,64 @@
+import { hostname } from 'node:os'
+import type { WebSocket } from 'ws'
+import { connect, runningDaemon } from './client.ts'
+import { Bridge } from './bridge.ts'
+import { parseRequest } from './access.ts'
+import type { Project, Push } from './protocol.ts'
+
+export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: string })[], valid: () => boolean) {
+  const push = (message: Push) => {
+    if (ws.readyState !== ws.OPEN) return
+    if (ws.bufferedAmount > 12 * 1024 * 1024) return ws.close(1013)
+    ws.send(JSON.stringify(message))
+  }
+  let client: Awaited<ReturnType<typeof connect>>
+  try {
+    client = await connect(runningDaemon(), 'interai')
+  } catch {
+    push({ type: 'error', message: '无法连接 Codex，请在电脑上检查后台服务。' })
+    ws.close(1011)
+    return
+  }
+  if (ws.readyState !== ws.OPEN || !valid()) {
+    client.close()
+    ws.close(4001)
+    return
+  }
+  const bridge = new Bridge(client.rpc, projects, push)
+  client.rpc.onDisconnect = () => ws.close(1011)
+  let alive = true
+  const pulse = setInterval(() => {
+    if (!alive) return ws.terminate()
+    if (!valid()) return ws.close(4001)
+    alive = false
+    ws.ping()
+  }, 20_000)
+  ws.on('pong', () => { alive = true })
+  ws.once('close', () => {
+    clearInterval(pulse)
+    bridge.dispose()
+    client.close()
+  })
+  let queue = Promise.resolve()
+  let count = 0
+  ws.on('message', (raw, binary) => {
+    if (binary || count >= 32) return ws.close(1008)
+    const request = parseRequest(raw.toString())
+    if (!request) return ws.close(1008)
+    const { id, action } = request
+    count++
+    queue = queue.then(async () => {
+      try {
+        if (ws.readyState !== ws.OPEN) return
+        if (!valid()) return ws.close(4001)
+        await bridge.handle(action)
+        push({ type: 'ack', id })
+      } catch (err) {
+        push({ type: 'ack', id, error: err instanceof Error ? err.message : '操作失败' })
+      } finally {
+        count--
+      }
+    })
+  })
+  push({ type: 'ready', host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
+}

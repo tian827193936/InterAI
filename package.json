@@ -1,0 +1,44 @@
+{
+  "name": "interai",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "vite build",
+    "prestart": "npm run build",
+    "start": "node src/server.ts",
+    "stop": "node src/stop.ts",
+    "test:browser": "node test/browser.mjs",
+    "test:android": "node test/android-browser.mjs",
+    "verify:web": "node test/verify-web.mjs",
+    "probe": "node src/probe.ts",
+    "verify": "node src/verify.ts",
+    "verify:approval": "node src/verify.ts --approval",
+    "verify:cli": "node src/verify.ts --cli",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "lucide-vue-next": "^0.577.0",
+    "markdown-it": "^14.5.0",
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0",
+    "vue": "^3.5.48",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vue-tsc": "^3.4.5"
+  }
+}

@@ -1,0 +1,35 @@
+export type Project = { id: string; name: string }
+export type Thread = {
+  id: string; projectId: string; title: string; updatedAt: number // Unix seconds
+  status: 'idle' | 'active' | 'approval' | 'error'
+}
+export type ChatItem = {
+  id: string; role: 'user' | 'assistant' | 'command' | 'file' | 'tool' | 'notice'
+  text: string; detail?: string; status?: 'running' | 'done' | 'error' | 'stopped'
+}
+export type Approval = {
+  id: string; title: string; detail: string; canAccept: boolean
+}
+export type Snapshot = {
+  thread: Thread; items: ChatItem[]; turnId: string | null; approvals: Approval[]
+  cursor?: string | null; model?: string
+}
+export type Action =
+  | { type: 'list'; projectId: string; cursor?: string }
+  | { type: 'open'; threadId: string }
+  | { type: 'create'; projectId: string }
+  | { type: 'history'; threadId: string; cursor: string }
+  | { type: 'send'; threadId: string; text: string }
+  | { type: 'stop'; threadId: string; turnId: string }
+  | { type: 'decide'; threadId: string; approvalId: string; allow: boolean }
+export type Update =
+  | { type: 'list'; projectId: string; threads: Thread[]; cursor?: string | null; append?: boolean }
+  | { type: 'snapshot'; data: Snapshot }
+  | { type: 'history'; threadId: string; items: ChatItem[]; cursor?: string | null }
+  | { type: 'item'; threadId: string; item: ChatItem }
+  | { type: 'state'; threadId: string; status: Thread['status']; turnId: string | null }
+  | { type: 'approvals'; threadId: string; approvals: Approval[] }
+  | { type: 'error'; message: string }
+export type Request = { id: number; action: Action }
+export type Push = Update | { type: 'ready'; projects: Project[]; host: string }
+  | { type: 'ack'; id: number; error?: string }
