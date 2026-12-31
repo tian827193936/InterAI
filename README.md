@@ -2,6 +2,13 @@
 
 在 Android 应用或手机浏览器中查看和控制电脑上的 Codex 会话。应用会记住电脑地址，点开桌面上的 InterAI 即可连接。原有网页入口仍可使用。连接同一 Wi-Fi 时可以直接使用局域网。外出时可以通过 Tailscale 私有网络访问，电脑无需公网 IP，也不用在路由器上做端口映射。
 
+| 平台 | 下载 | 使用说明 |
+| --- | --- | --- |
+| Windows 10/11 | [0.9.0 安装程序](https://github.com/tian827193936/InterAI/releases/download/v0.9.0/InterAI-0.9.0-Setup.exe) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.9.0/InterAI-0.9.0-Setup.exe.sha256) | 需要 Node.js 24+ 和 Codex CLI。安装程序未签名，Windows 可能阻止运行。 |
+| Android 8.0+ | [0.8.0 通用版 APK](https://github.com/tian827193936/InterAI/releases/download/v0.8.0/InterAI-0.8.0.apk) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.8.0/InterAI-0.8.0.apk.sha256) | 已安装 0.8.0 的手机可继续使用，无需重新安装。 |
+
+[查看 Windows 0.9.0 发布说明](https://github.com/tian827193936/InterAI/releases/tag/v0.9.0)。手机端通过 GitHub 的 Latest 标记检查 APK 更新，因此该标记保留在提供通用 APK 的版本上。
+
 <img alt="配对页" src="docs/mobile-pair.png" width="215"> <img alt="新建会话" src="docs/mobile-home.png" width="215"> <img alt="审批示例" src="docs/mobile-approval.png" width="215">
 
 截图使用模拟项目数据。
@@ -11,7 +18,7 @@
 1. 在电脑上打开 [InterAI 本机工作台](http://127.0.0.1:4317/)。首次使用 Windows 安装版时，勾选要共享的工作目录，点「保存共享范围」。如果服务没有运行，请按下方说明启动。
 2. 点击右上角「连接手机」并检查项目范围。局域网使用「局域网」标签，选择与手机相同的可信 Wi-Fi 对应的 WLAN 地址。外出使用「外网 · Tailscale」标签并按下文配置。默认配对 12 小时。若要长期使用自己的设备，先勾选「信任此设备 30 天」，再生成配对码。
 3. 选择手机端的打开方式。
-   - **Android 应用**（Android 8.0 及以上）从 [GitHub Releases](https://github.com/tian827193936/InterAI/releases) 下载通用版 APK。首次打开点「添加电脑」，粘贴工作台的 HTTPS 地址或配对链接。也可以按下文构建个人版，首次打开会优先连接预置的 Tailscale 地址。
+   - **Android 应用**（Android 8.0 及以上）从 [Android 0.8.0 发布页](https://github.com/tian827193936/InterAI/releases/tag/v0.8.0) 下载通用版 APK。首次打开点「添加电脑」，粘贴工作台的 HTTPS 地址或配对链接。也可以按下文构建个人版，首次打开会优先连接预置的 Tailscale 地址。
    - **手机浏览器**直接扫描工作台二维码，也可以手动输入工作台显示的 HTTPS 地址。
 4. 两种入口都使用自签名证书。遇到证书提示时，展开电脑上的「首次连接与证书核对」，逐项比对地址和完整 SHA-256 指纹。无法核实时请勿继续。不要关闭系统的证书检查。
 5. 按提示输入 8 位配对码。配对码 3 分钟内有效，只能成功使用一次，连续输错 5 次后需重新生成。
@@ -255,7 +262,7 @@ Get-ChildItem -Path Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert 
 
 ![小米 15 三次共享范围变化](docs/xiaomi15-projects-090.png)
 
-本机实际 Codex 索引另做只读核对，默认查询为 29 条，全部服务商为 42 条。测试没有将额外的真实会话开放给手机。已验证安装包内容及文件夹选择窗口，尚未在第二台电脑安装 0.9.0。
+另在本机只读核对了实际 Codex 索引，默认查询为 29 条，全部服务商为 42 条。测试没有将额外的真实会话开放给手机。Windows 端已校验安装包内的 1,425 个文件，并验证文件夹选择和取消操作。第二台 Windows 电脑的使用者也已确认完成 0.9.0 验证。
 
 ### V0.8.0 · 任务中心与网络切换
 
