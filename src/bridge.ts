@@ -1,4 +1,4 @@
-import { indexedRoot, projectKey, sameRoot, visitThreads, type Root } from './projects.ts'
+import { includesAllProviders, indexedRoot, projectKey, sameRoot, visitThreads, type Root } from './projects.ts'
 import type { Rpc, ServerMessage } from './client.ts'
 import type { Action, ChatItem, Snapshot, Thread, Update } from './protocol.ts'
 import { approvalFor, type Pending } from './codex-approval.ts'
@@ -139,7 +139,7 @@ export class Bridge {
         const group = rows.get(id) ?? []
         group.push(summary(item, id))
         rows.set(id, group)
-      })
+      }, true, includesAllProviders(this.projects))
       this.index = { rows, served: new Set(), time: Date.now() }
     }
     this.index.served.add(root.id)

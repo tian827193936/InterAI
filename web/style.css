@@ -46,6 +46,7 @@ aside {
 .searchbar input::placeholder { color: #8893a6 }
 .section-title { min-height: 35px; color: var(--muted); font-size: 12px; margin: 22px 0 5px; padding-left: 6px }
 .sidebar-total { color: #707d96; font-variant-numeric: tabular-nums }
+.section-title button + button { margin-left: 0 }
 .section-title svg, .folder .glyph svg { width: 15px; height: 15px }
 nav { overflow: auto; min-height: 0; scrollbar-width: thin; flex: 1; margin: 0 -5px; padding: 0 5px }
 .group { margin-bottom: 16px }

@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { projectAccess, projectFile } from './projects.ts'
+import { canPickFolder, pickFolder } from './folder-picker.ts'
 import { fileURLToPath } from 'node:url'
 import { startGateway, interfaces } from './gateway.ts'
 import { serveCodex } from './transport.ts'
@@ -19,7 +20,10 @@ const initial = [...new Set(paths.map(p => realpathSync(p)))].map(cwd => {
 })
 const port = parallel ? 4327 : 4317
 const trustScope = JSON.stringify([...initial].sort())
-const projects = projectAccess(initial, projectFile(trustScope, port))
+const projects = projectAccess(initial, projectFile(trustScope, port), undefined, {
+  desktop: desktop && !args.length,
+  pick: desktop && canPickFolder() ? pickFolder : undefined
+})
 let taskStatus = createTaskStatus(projects.current())
 const app = await startGateway({
   root: fileURLToPath(new URL('../dist', import.meta.url)),

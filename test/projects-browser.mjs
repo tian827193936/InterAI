@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
-import { extname } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
+import { startGateway } from '../src/gateway.ts'
+import { projectAccess, projectKey } from '../src/projects.ts'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const group = (page, id) => page.locator('nav [data-project-id="' + id + '"]')
@@ -216,5 +219,96 @@ test('电脑管理项目，手机实时移除撤销的内容和草稿，停止�
   await editor(phone).waitFor()
   assert.equal(await message.count(), 0)
   assert.equal(await editor(phone).inputValue(), '')
+  assert.deepEqual(errors, [])
+})
+
+// Real local management routes and reconnection, with no dependency on a
+// running Codex daemon, installed tray, personal directories or a physical phone.
+test('桌面首次引导、诊断、手动选目录和跨服务商切换，撤回后清除对应草稿', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'interai-onboarding-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const [install, work, added] = ['InterAI', 'Demo', '开发项目'].map(name => join(root, name))
+  for (const path of [install, work, added]) await mkdir(path)
+  let picks = 0
+  const projects = projectAccess([install], join(root, 'projects.json'),
+    async () => new Map([[projectKey(work), { cwd: work, count: 0, allCount: 1 }]]),
+    { desktop: true, pick: async () => ++picks === 1 ? null : added })
+  const app = await startGateway({
+    root: resolve('dist'), port: 0, lanPort: 0, networks: () => [], projects,
+    tailStatus: async () => ({ state: 'offline' }),
+    onConnect(socket) {
+      const scope = projects.current()
+      const send = message => socket.send(JSON.stringify(message))
+      send({ type: 'ready', host: '测试电脑', projects: scope.map(({ id, name }) => ({ id, name })) })
+      const project = scope.find(p => p.cwd === work && p.allProviders)
+      const row = { id: 't', projectId: project?.id, title: '其他服务商的旧会话', status: 'idle', updatedAt: 1000 }
+      socket.on('message', raw => {
+        const { id, action } = JSON.parse(raw)
+        if (action.type === 'list') send({ type: 'list', projectId: action.projectId,
+          threads: project?.id === action.projectId ? [row] : [], cursor: null, append: false })
+        if (action.type === 'open' && project) send({ type: 'snapshot',
+          data: { thread: row, turnId: null, items: [{ id: 'a', role: 'assistant', text: '旧消息' }], approvals: [] } })
+        send({ type: 'ack', id })
+      })
+    }
+  })
+  t.after(() => app.close())
+  const browser = await chromium.launch({ channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1100, height: 690 } })
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  let checks = 0
+  await page.route('**/api/diagnostics', route => {
+    checks++
+    return route.fulfill({ json: {
+      cli: { available: true, version: '0.179.0' }, daemon: { state: 'running', version: '0.180.0' },
+      index: { current: { directories: 0, threads: 0 }, all: { directories: 1, threads: 1 } },
+      lan: 1, tailscale: 'ready'
+    } })
+  })
+  await page.goto(app.url)
+  const dialog = page.getByRole('dialog', { name: '管理项目' })
+  const check = name => dialog.getByRole('checkbox', { name, exact: true })
+  const providers = check('包含其他模型服务商的会话')
+  await dialog.getByText('首次设置').waitFor()
+  assert.equal(await check('共享 InterAI').isChecked(), false)
+  assert.equal(await check('共享 Demo').isChecked(), false)
+  await dialog.getByText('其他服务商 1 条').waitFor()
+  assert.equal(checks, 0)
+  await button(dialog, '环境诊断').click()
+  await dialog.getByText('0.179.0').waitFor()
+  await button(dialog, '环境诊断').click()
+  await check('共享 Demo').check()
+  await providers.check()
+  await button(dialog, '添加目录').click()
+  await button(dialog, '选择文件夹').click()
+  await dialog.getByLabel('目录绝对路径').fill(added)
+  await button(dialog, '确认添加').click()
+  await dialog.getByText('已选 2 个目录 · 1 条未归档会话').waitFor()
+  await button(dialog, '添加目录').click()
+  await button(dialog, '选择文件夹').click()
+  await button(dialog, '添加目录').waitFor()
+  assert.equal(picks, 2)
+  assert.equal(await check('共享 开发项目').count(), 1)
+  assert.equal(projects.current().length, 0)
+  await button(dialog, '保存共享范围').click()
+  await page.getByText('其他服务商的旧会话', { exact: true }).first().click()
+  await page.getByText('旧消息').waitFor()
+  await editor(page).fill('该历史中的草稿')
+  assert.equal(projects.current().length, 2)
+  await button(page, '设置共享目录').click()
+  assert.equal(await providers.isChecked(), true)
+  await providers.uncheck()
+  await dialog.getByText(/未发送的草稿/).waitFor()
+  await button(dialog, '保存共享范围').click()
+  await page.getByText('旧消息').waitFor({ state: 'hidden' })
+  assert.equal(await editor(page).inputValue(), '')
+  assert.equal(await page.getByText('其他服务商的旧会话').count(), 0)
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('thread')), null)
+  await page.reload()
+  await editor(page).waitFor()
+  assert.equal(await dialog.count(), 0)
   assert.deepEqual(errors, [])
 })

@@ -2,19 +2,24 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node:path'
 import { connect, runningDaemon, type Rpc } from './client.ts'
 import type { Project } from './protocol.ts'
 import type { ThreadInfo } from './codex-view.ts'
 
-export type Root = Project & { cwd: string }
-type Candidate = Root & { count: number; home: boolean; available: boolean; shared: boolean }
+export type Root = Project & { cwd: string; allProviders?: boolean }
+type Candidate = Root & {
+  count: number; allCount: number; home: boolean; available: boolean; shared: boolean; install: boolean
+}
+type Counts = { cwd: string; count: number; allCount?: number }
+type DirectoryIndex = Map<string, Counts> & { allUnavailable?: boolean }
 type Entry = { id: string; cwd: string }
 type Page = { data: Entry[]; nextCursor?: string | null }
 export const sources = ['cli', 'vscode', 'exec', 'appServer']
 
 export function projectKey(cwd: string) {
-  const path = normalize(cwd)
+  let path = normalize(cwd)
+  if (path.endsWith(sep) && path !== parse(path).root) path = path.slice(0, -1)
   // Linux directories accessed through WSL may differ only in case.
   return process.platform === 'win32' && !path.startsWith('\\\\') ? path.toLowerCase() : path
 }
@@ -27,7 +32,7 @@ function hash(value: string) {
   return createHash('sha256').update(value).digest('hex').slice(0, 24)
 }
 
-function roots(paths: string[]): Root[] {
+function roots(paths: string[], allProviders = false): Root[] {
   const used = new Set<string>()
   return paths.map(cwd => {
     const home = projectKey(cwd) === projectKey(homedir())
@@ -35,19 +40,33 @@ function roots(paths: string[]): Root[] {
     let name = title
     for (let n = 2; used.has(name); n++) name = title + ' (' + n + ')'
     used.add(name)
-    return { id: 'p-' + hash(projectKey(cwd)), name, cwd }
+    // Changing provider visibility replaces the IDs sent to existing clients, so
+    // even older APKs will discard revoked summaries, selections and drafts.
+    const key = projectKey(cwd)
+    const id = 'p-' + hash(allProviders ? JSON.stringify(['all', key]) : key)
+    return { id, name, cwd, ...(allProviders ? { allProviders } : {}) }
   })
+}
+
+export function includesAllProviders(projects: Root[]) {
+  return projects.length > 0 && projects.every(p => p.allProviders === true)
+}
+
+function providerFilter(all: boolean) {
+  return all ? { modelProviders: [] } : {}
 }
 
 // The indexed metadata agrees with thread/read. A rollout scan can report an
 // original cwd even when an existing conversation now runs in another project.
-export async function visitThreads(rpc: Rpc, visit: (item: ThreadInfo) => void, useStateDbOnly = true) {
+export async function visitThreads(rpc: Rpc, visit: (item: ThreadInfo) => void,
+  useStateDbOnly = true, allProviders = false) {
   const seen = new Set<string>()
   const cursors = new Set<string>()
   let cursor: string | undefined
   do {
     const page: { data: ThreadInfo[]; nextCursor?: string | null } = await rpc.call('thread/list', {
-      sourceKinds: sources, archived: false, sortKey: 'updated_at', useStateDbOnly, limit: 100, cursor
+      sourceKinds: sources, archived: false, sortKey: 'updated_at', useStateDbOnly, limit: 100, cursor,
+      ...providerFilter(allProviders)
     })
     for (const item of page.data) {
       if (!item.cwd || !isAbsolute(item.cwd) || seen.has(item.id)) continue
@@ -63,16 +82,32 @@ export async function visitThreads(rpc: Rpc, visit: (item: ThreadInfo) => void, 
 
 // Discover all directories locally, including those with no remaining active
 // sessions. Only the current directory of each thread contributes to its count.
-export async function indexedDirectories(rpc: Rpc) {
-  const paths = new Map<string, { cwd: string; count: number }>()
-  const add = (item: Entry, count: number) => {
+export async function indexedDirectories(rpc: Rpc): Promise<DirectoryIndex> {
+  const paths = new Map<string, { cwd: string; count: number; allCount: number }>()
+  const row = (item: { cwd: string }) => {
     const k = projectKey(item.cwd)
-    const row = paths.get(k) ?? { cwd: normalize(item.cwd), count: 0 }
-    row.count += count
-    paths.set(k, row)
+    const value = paths.get(k) ?? { cwd: normalize(item.cwd), count: 0, allCount: 0 }
+    paths.set(k, value)
+    return value
   }
-  await visitThreads(rpc, t => add(t, 0), false)
-  await visitThreads(rpc, t => add(t, 1))
+  await visitThreads(rpc, row, false)
+  await visitThreads(rpc, t => row(t).count++)
+  // Only the local picker previews both counts. Each device gets a single
+  // filtered scan of the provider scope explicitly saved by the computer.
+  const extra = new Map<string, { cwd: string; count: number }>()
+  try {
+    await visitThreads(rpc, t => {
+      const key = projectKey(t.cwd)
+      const item = extra.get(key) ?? { cwd: t.cwd, count: 0 }
+      item.count++
+      extra.set(key, item)
+    }, true, true)
+  } catch {
+    // Do not publish a partial page as a complete preview, or let an older
+    // daemon's failure prevent editing the default scope.
+    return Object.assign(paths, { allUnavailable: true })
+  }
+  for (const item of extra.values()) row(item).allCount = item.count
   return paths
 }
 
@@ -84,8 +119,8 @@ async function discover() {
 
 async function available(cwd: string) {
   // Avoid automatically contacting arbitrary network shares listed in old conversations.
-  if (process.platform === 'win32' && cwd.startsWith('\\\\') &&
-      !/^\\\\wsl(?:\.localhost|\$)\\/i.test(cwd)) return false
+  if (process.platform === 'win32' && normalize(cwd).startsWith('\\\\') &&
+      !/^\\\\wsl(?:\.localhost|\$)\\/i.test(normalize(cwd))) return false
   try {
     return (await stat(cwd)).isDirectory() && sameRoot({ cwd }, await realpath(cwd))
   } catch { return false }
@@ -98,24 +133,69 @@ export function projectFile(scope: string, port: number) {
 
 // The original launch directories identify the gateway and its existing trusted devices.
 // Its explicit list of shared projects is independent, and new directories are opt-in.
-export function projectAccess(initial: string[], file: string, scan = discover) {
+type Options = { desktop?: boolean; pick?: () => Promise<string | null> }
+
+function manualPath(value: unknown) {
+  if (typeof value !== 'string' || value.length > 32767 || /[\0\r\n]/.test(value)) return
+  const path = value.trim().replace(/^"([^"]+)"$/, '$1')
+  if (!isAbsolute(path)) return
+  const cwd = normalize(path)
+  if (process.platform === 'win32' && !/^(?:[a-z]:\\|\\\\wsl(?:\.localhost|\$)\\[^\\]+\\)/i.test(cwd)) return
+  if (!basename(cwd) || cwd === parse(cwd).root) return
+  return cwd.endsWith(sep) ? cwd.slice(0, -1) : cwd
+}
+
+export function projectAccess(initial: string[], file: string,
+  scan: () => Promise<DirectoryIndex> = discover, options: Options = {}) {
   let selected = initial
+  let setup = false
+  let allProviders = false
+  let allUnavailable = false
   try {
-    const saved: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (!Array.isArray(saved) || !saved.every(p => typeof p === 'string' && isAbsolute(p))) throw new Error()
-    selected = saved
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    // 0.8 saved a plain array. The old format always uses Codex's default filter.
+    const legacy = Array.isArray(saved)
+    const paths: unknown = legacy ? saved : saved?.paths
+    if (!Array.isArray(paths) || !paths.every(p => typeof p === 'string' && isAbsolute(p)) ||
+        (!legacy && typeof saved.allProviders !== 'boolean')) throw new Error()
+    selected = paths
+    allProviders = !legacy && saved.allProviders
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       console.warn('无法读取共享目录设置，已暂停项目共享。请在本机重新选择项目。')
       selected = []
+    } else if (options.desktop) {
+      selected = []
+      setup = true
     }
   }
-  let active = roots(selected)
+  let active = roots(selected, allProviders)
   let revision = randomUUID()
   let catalog: Candidate[] = []
-  function state() { return { revision, projects: catalog } }
+  const pending = new Map<string, Candidate>()
+  const install = options.desktop ? projectKey(initial[0]) : undefined
+  function state() { return { revision, projects: catalog, setup, allProviders, allUnavailable, canPick: !!options.pick } }
+  function check(expected: unknown) {
+    if (expected !== revision || !catalog.length) throw new Error('项目列表已更新，请刷新后再试。')
+  }
+  function candidate(p: Root, ready: boolean, counts?: Counts): Candidate {
+    const k = projectKey(p.cwd)
+    return {
+      ...p, count: counts?.count ?? 0, allCount: counts?.allCount ?? counts?.count ?? 0,
+      home: k === projectKey(homedir()), install: k === install,
+      shared: selected.some(path => k === projectKey(path)), available: ready
+    }
+  }
   return {
     current: () => active,
+    needsSetup: () => setup,
+    restoreLegacyDefault() {
+      // Prior to 0.9 a paired desktop without a settings file shared its launch folder.
+      if (setup) {
+        selected = initial
+        active = roots(selected)
+      }
+    },
     async list() {
       const before = revision
       const index = await scan()
@@ -123,33 +203,72 @@ export function projectAccess(initial: string[], file: string, scan = discover) 
       for (const path of [...selected, ...initial, ...Array.from(index.values(), r => r.cwd)]) {
         if (!all.has(projectKey(path))) all.set(projectKey(path), path)
       }
-      const sharedIds = new Set(active.map(p => p.id))
-      const projects = await Promise.all(roots([...all.values()]).map(async p => ({
-        ...p, count: index.get(projectKey(p.cwd))?.count ?? 0, home: projectKey(p.cwd) === projectKey(homedir()),
-        shared: sharedIds.has(p.id), available: await available(p.cwd)
-      })))
-      if (before === revision) catalog = projects
+      const projects = await Promise.all(roots([...all.values()]).map(async p =>
+        candidate(p, await available(p.cwd), index.get(projectKey(p.cwd)))))
+      if (before === revision) {
+        catalog = projects
+        allUnavailable = !!index.allUnavailable
+      }
       return state()
     },
-    save(expected: unknown, ids: unknown) {
-      if (expected !== revision || !catalog.length) throw new Error('项目列表已更新，请刷新后再试。')
-      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error('项目选择无效。')
+    async add(expected: unknown, path: unknown, pick: unknown) {
+      check(expected)
+      if (pick !== undefined) {
+        if (pick !== true || path !== undefined || !options.pick) throw new Error('请手动输入目录路径。')
+        path = await options.pick()
+        if (path === null) return null
+      }
+      const cwd = manualPath(path)
+      if (!cwd) throw new Error('请输入本机文件夹的完整路径，不能选择驱动器根目录。')
+      if (!await available(cwd)) throw new Error('目录不可用，请确认目录存在，并使用实际路径。')
+      check(expected)
+      const previous = catalog.find(p => sameRoot(p, cwd))
+      if (previous) {
+        previous.available = true
+        return previous
+      }
+      // Drafts never change the list returned to devices. Other tabs may refresh
+      // the scanned catalog while this user is still choosing directories.
+      const items = [...catalog, ...pending.values()]
+      const existing = items.find(p => sameRoot(p, cwd))
+      if (existing) return existing
+      const item = candidate(roots([...items.map(p => p.cwd), cwd]).at(-1)!, true)
+      pending.set(item.id, item)
+      return item
+    },
+    async save(expected: unknown, ids: unknown, providers: unknown = allProviders) {
+      check(expected)
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || typeof providers !== 'boolean') {
+        throw new Error('项目选择无效。')
+      }
+      if (providers && !allProviders && allUnavailable) throw new Error('全部服务商的会话数量暂不可用，请先刷新。')
       const allowed = new Set(ids)
-      const chosen = catalog.filter(p => allowed.has(p.id) && (p.shared || p.available))
+      const choices = new Map(catalog.map(p => [p.id, p]))
+      for (const p of pending.values()) if (!choices.has(p.id)) choices.set(p.id, p)
+      const chosen = [...choices.values()].filter(p => allowed.has(p.id) && (p.shared || p.available))
       if (chosen.length !== ids.length) throw new Error('请选择列表中的可用项目。')
-      if (catalog.every(p => p.shared === allowed.has(p.id))) return state()
+      const changed = providers !== allProviders || chosen.length !== selected.length || chosen.some(p => !p.shared)
+      if (!setup && !changed) return state()
+      const ready = await Promise.all(chosen.filter(p => !p.shared).map(p => available(p.cwd)))
+      check(expected)
+      if (ready.includes(false)) throw new Error('目录已变更，请刷新后重新选择。')
       const paths = chosen.map(p => p.cwd)
       const temp = file + '.' + randomUUID() + '.tmp'
       try {
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(temp, JSON.stringify(paths), { flag: 'wx', mode: 0o600 })
+        const settings = providers ? { paths, allProviders: true } : paths
+        writeFileSync(temp, JSON.stringify(settings), { flag: 'wx', mode: 0o600 })
         renameSync(temp, file)
       } catch {
         throw new Error('无法保存共享范围，请检查电脑上的目录权限。')
       } finally { rmSync(temp, { force: true }) }
       selected = paths
-      active = roots(paths)
-      catalog = catalog.map(p => ({ ...p, shared: allowed.has(p.id) }))
+      allProviders = providers
+      setup = false
+      if (changed) active = roots(paths, providers)
+      catalog = [...choices.values()].filter(p => allowed.has(p.id) || !pending.has(p.id))
+        .map(p => ({ ...p, shared: allowed.has(p.id) }))
+      pending.clear()
       revision = randomUUID()
       return state()
     }
@@ -160,7 +279,8 @@ export function projectAccess(initial: string[], file: string, scan = discover) 
 // combines includedThreadIds and cwd. Always confirm the actual cwd before resuming.
 export async function indexedRoot(rpc: Rpc, projects: Root[], id: string, timeout?: number) {
   if (!projects.length) return
-  const filter = { includedThreadIds: [id], sourceKinds: sources, archived: false, limit: 1 }
+  const filter = { includedThreadIds: [id], sourceKinds: sources, archived: false, limit: 1,
+    ...providerFilter(includesAllProviders(projects)) }
   const paths = projects.map(p => p.cwd)
   let page = await rpc.call<Page>('thread/list', { ...filter, cwd: paths }, timeout)
   if (!page.data.length) page = await rpc.call<Page>('thread/list', filter, timeout)

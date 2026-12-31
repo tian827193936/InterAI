@@ -25,6 +25,14 @@ const health = ref(false)
 const tasksOpen = ref(false)
 const tasksPanel = ref<InstanceType<typeof TaskCenter>>()
 const managingProjects = ref(false)
+let pairAfterSave = false
+function projectsSaved() {
+  if (pairAfterSave) manage.value = true
+}
+function closeProjects() {
+  managingProjects.value = false
+  pairAfterSave = false
+}
 const pickingProject = ref(false)
 const choosing = ref(false)
 const pasted = ref('')
@@ -165,7 +173,7 @@ async function boot() {
   }
   stage.value = 'boot'
   try {
-    const info = await api<Pairing & {local: boolean; paired: boolean}>('info')
+    const info = await api<Pairing & {local: boolean; paired: boolean; projectSetup?: boolean}>('info')
     if (current !== bootId) return
     local.value = !android && info.local
     if (info.paired) {
@@ -173,8 +181,10 @@ async function boot() {
       if (shortcut) window.history.replaceState({}, '', '/')
       // Tray shortcuts only open a dialog on the local workbench. Pairing
       // fragments are handled separately by Pair when the device is unpaired.
-      if (local.value && shortcut === '#devices') manage.value = true
-      if (local.value && shortcut === '#projects') managingProjects.value = true
+      if (local.value && (info.projectSetup || shortcut === '#projects')) {
+        pairAfterSave = shortcut === '#devices'
+        managingProjects.value = true
+      } else if (local.value && shortcut === '#devices') manage.value = true
       enter(info)
     } else stage.value = 'pair'
   } catch {
@@ -198,7 +208,7 @@ function back() {
   else if (tasksOpen.value) tasksPanel.value?.back()
   else if (choosing.value) picker.value?.back()
   else if (pickingProject.value) pickingProject.value = false
-  else if (managingProjects.value) managingProjects.value = false
+  else if (managingProjects.value) closeProjects()
   else if (manage.value) manage.value = false
   else if (drawer.value) drawer.value = false
   else return false
@@ -323,7 +333,9 @@ onUnmounted(() => {
       </label>
       <div class="section-title">{{ keyword ? '搜索结果' : '项目与会话' }}
         <span v-if="projects.length" class="sidebar-total">{{ groups.length }} 个项目</span>
-        <button class="glyph" aria-label="刷新会话" :disabled="!online" @click="refresh">
+        <button v-if="local" class="glyph" aria-label="设置共享目录" title="管理项目和共享范围"
+          @click="drawer = false; managingProjects = true"><FolderCog /></button>
+        <button class="glyph" aria-label="刷新会话" title="刷新已共享项目的会话" :disabled="!online" @click="refresh">
           <RefreshCw :class="{ rotating: loading.size || finding }" />
         </button>
       </div>
@@ -442,7 +454,7 @@ onUnmounted(() => {
       @check="checkRelease" @close="health = false" />
     <ProjectPicker v-if="pickingProject" :projects="projects" :current="project?.id" :disabled="!canCreate"
       @close="pickingProject = false" @pick="create" />
-    <ProjectAccess v-if="local && managingProjects" @close="managingProjects = false" />
+    <ProjectAccess v-if="local && managingProjects" @saved="projectsSaved" @close="closeProjects" />
     <Devices v-if="local && manage" :projects="projects" @close="manage = false" />
   </div>
 </template>

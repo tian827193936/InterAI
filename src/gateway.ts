@@ -9,6 +9,7 @@ import { generate } from 'selfsigned'
 import QRCode from 'qrcode'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { projectAccess } from './projects.ts'
+import { diagnostics } from './diagnostics.ts'
 import { Devices, cookieName, sessionSeconds, trustedSeconds } from './access.ts'
 import { tailStatus, type TailStatus } from './tailscale.ts'
 import { MAX_MESSAGE_BYTES } from './images.ts'
@@ -41,7 +42,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   let raw = ''
   for await (const chunk of req) {
     raw += chunk
-    if (raw.length > (req.url === '/api/projects' ? 128 * 1024 : 1024)) throw new Error()
+    if (raw.length > (req.url === '/api/projects' || req.url === '/api/projects/add' ? 128 * 1024 : 1024)) throw new Error()
   }
   const value = JSON.parse(raw)
   if (!value || typeof value !== 'object') throw new Error()
@@ -273,6 +274,7 @@ export async function startGateway(config: Settings) {
       }
       if (path === '/api/info') return json(res, {
         local: !endpoint, paired: !endpoint || !!device,
+        ...(!endpoint && config.projects?.needsSetup() ? { projectSetup: true } : {}),
         ...(config.trustScope || config.taskStatus ? {
           taskNotifications: !!config.taskStatus, trusted: !!device?.trusted, expires: device?.expires
         } : {})
@@ -280,6 +282,9 @@ export async function startGateway(config: Settings) {
       if (!endpoint && path === '/api/projects' && config.projects) {
         try { return json(res, await config.projects.list()) }
         catch { return json(res, { error: '无法读取 Codex 项目，请检查电脑端服务。' }, 503) }
+      }
+      if (!endpoint && path === '/api/diagnostics') {
+        return json(res, await diagnostics({ networks: config.networks, tail: status }))
       }
       if (!endpoint && path === '/api/manage') {
         const info = await status()
@@ -339,10 +344,18 @@ export async function startGateway(config: Settings) {
       }
       return json(res, {}, 403)
     }
+    if (path === '/api/projects/add' && config.projects) {
+      try {
+        const project = await config.projects.add(input.revision, input.path, input.pick)
+        return json(res, { project })
+      } catch (error) {
+        return json(res, { error: error instanceof Error ? error.message : '无法添加目录。' }, 409)
+      }
+    }
     if (path === '/api/projects' && config.projects) {
       const previous = config.projects.current()
       let result
-      try { result = config.projects.save(input.revision, input.ids) }
+      try { result = await config.projects.save(input.revision, input.ids, input.allProviders) }
       catch (error) {
         return json(res, { error: error instanceof Error ? error.message : '无法保存共享范围。' }, 409)
       }
@@ -370,6 +383,9 @@ export async function startGateway(config: Settings) {
       return json(res, { ok: true })
     }
     if (path === '/api/invite' && typeof input.ip === 'string') {
+      if (config.projects?.needsSetup() && !config.projects.current().length) {
+        return json(res, { error: '请先在「管理项目」中选择并保存共享目录。' }, 409)
+      }
       if (input.trusted !== undefined && typeof input.trusted !== 'boolean') return json(res, {}, 400)
       if (input.trusted && (!store || !target.port)) {
         return json(res, { error: '此工作台不支持长期配对。' }, 409)
@@ -431,6 +447,10 @@ export async function startGateway(config: Settings) {
   restore(lan)
   restore(remote)
   if (lan.listener || remote.listener) {
+    if (config.projects?.needsSetup()) {
+      config.projects.restoreLegacyDefault()
+      config.onProjectChange?.()
+    }
     starting = true
     try { await reconcile(await status(true)) }
     catch { console.warn('等待本机网络恢复后重试手机连接。') }

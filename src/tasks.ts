@@ -1,6 +1,6 @@
 import type { Rpc } from './client.ts'
 import { summary } from './codex-view.ts'
-import { projectKey, visitThreads, type Root } from './projects.ts'
+import { includesAllProviders, projectKey, visitThreads, type Root } from './projects.ts'
 import type { Task, TaskPage, TaskStatus, Thread } from './protocol.ts'
 
 const limit = 40
@@ -49,7 +49,7 @@ export async function listTasks(rpc: Rpc, projects: Root[]): Promise<TaskPage> {
   await visitThreads(rpc, item => {
     const projectId = shared.get(projectKey(item.cwd))
     if (projectId) rows.push(summary(item, projectId))
-  })
+  }, true, includesAllProviders(projects))
   rows.sort((a, b) => priority(current(a)) - priority(current(b)) || b.updatedAt - a.updatedAt)
   if (rows.length > limit) {
     rows.length = limit

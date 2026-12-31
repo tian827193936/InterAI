@@ -132,6 +132,9 @@ test('回环 HTTPS 配对后区分设备与管理端，撤销只关闭目标设�
   const cookie = first.set.split(';')[0]
   assert.deepEqual((await phone('info', cookie)).body, { local: false, paired: true })
   assert.equal((await phone('manage', cookie)).status, 404)
+  assert.equal((await phone('diagnostics', cookie)).status, 404)
+  assert.equal((await phone('projects', cookie)).status, 404)
+  assert.equal((await phone('projects/add', cookie, { pick: true })).status, 403)
   assert.equal((await phone('disable', cookie, {})).status, 403)
 
   const id = (await desktop('manage')).devices[0].id

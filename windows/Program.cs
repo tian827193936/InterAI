@@ -1,6 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -24,6 +24,26 @@ namespace InterAI.Desktop
             return true;
         }
 
+        static void PickFolder()
+        {
+            // This process has no main window. Keep the dialog above the browser
+            // without taking over the running tray's window or its message loop.
+            using (var owner = new Form { ShowInTaskbar = false, TopMost = true, Opacity = 0,
+                StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.None })
+            using (var dialog = new FolderBrowserDialog {
+                Description = "InterAI · 选择已有项目文件夹，回到工作台保存后才会共享。",
+                ShowNewFolderButton = false
+            }) {
+                owner.Show();
+                if (dialog.ShowDialog(owner) != DialogResult.OK) return;
+                if (String.IsNullOrWhiteSpace(dialog.SelectedPath)) throw new InvalidOperationException();
+                // The caller reads exactly one UTF-8 path from its private pipe.
+                // An empty successful response indicates that the user cancelled.
+                var bytes = new UTF8Encoding(false, true).GetBytes(dialog.SelectedPath);
+                using (var output = Console.OpenStandardOutput()) output.Write(bytes, 0, bytes.Length);
+            }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -34,6 +54,13 @@ namespace InterAI.Desktop
 #else
             bool setup = false;
 #endif
+            // Handle the picker before acquiring or signalling the tray mutex.
+            if (Array.IndexOf(args, "--pick-folder") != -1) {
+                if (setup || args.Length != 1) { Environment.ExitCode = 1; return; }
+                try { PickFolder(); }
+                catch (Exception) { Environment.ExitCode = 1; }
+                return;
+            }
             string key = setup ? TrayMutex + ".Setup" : TrayMutex;
             bool created;
             using (var single = new Mutex(true, key, out created))
