@@ -2,14 +2,14 @@
 
 在 Android 应用或手机浏览器中查看和控制电脑上的 Codex 会话。应用会记住电脑地址，点开桌面上的 InterAI 即可连接。原有网页入口仍可使用。连接同一 Wi-Fi 时可以直接使用局域网。外出时可以通过 Tailscale 私有网络访问，电脑无需公网 IP，也不用在路由器上做端口映射。
 
-0.10.0 为本地测试版，新增[文件与 Git 只读浏览](#文件与-git-只读浏览)。下表是已发布的稳定版，尚未包含这项功能。
+0.10.0 新增[文件与 Git 只读浏览](#文件与-git-只读浏览)。升级电脑端和手机应用后，在电脑「管理项目」中按目录开启。手机网页用户升级电脑端后刷新页面即可。
 
 | 平台 | 稳定版下载 | 使用说明 |
 | --- | --- | --- |
-| Windows 10/11 | [0.9.0 安装程序](https://github.com/tian827193936/InterAI/releases/download/v0.9.0/InterAI-0.9.0-Setup.exe) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.9.0/InterAI-0.9.0-Setup.exe.sha256) | 需要 Node.js 24+ 和 Codex CLI。安装程序未签名，Windows 可能阻止运行。 |
-| Android 8.0+ | [0.8.0 通用版 APK](https://github.com/tian827193936/InterAI/releases/download/v0.8.0/InterAI-0.8.0.apk) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.8.0/InterAI-0.8.0.apk.sha256) | 已安装 0.8.0 的手机可继续使用，无需重新安装。 |
+| Windows 10/11 | [0.10.0 安装程序](https://github.com/tian827193936/InterAI/releases/download/v0.10.0/InterAI-0.10.0-Setup.exe) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.10.0/InterAI-0.10.0-Setup.exe.sha256) | 需要 Node.js 24+ 和 Codex CLI。安装程序未签名，Windows 可能阻止运行。 |
+| Android 8.0+ | [0.10.0 通用版 APK](https://github.com/tian827193936/InterAI/releases/download/v0.10.0/InterAI-0.10.0.apk) · [SHA-256](https://github.com/tian827193936/InterAI/releases/download/v0.10.0/InterAI-0.10.0.apk.sha256) | 已安装 0.8.0 的手机可覆盖升级。升级前请保存未发送的草稿。 |
 
-[查看 Windows 0.9.0 发布说明](https://github.com/tian827193936/InterAI/releases/tag/v0.9.0)。手机端通过 GitHub 的 Latest 标记检查 APK 更新，因此该标记保留在提供通用 APK 的版本上。
+[查看 0.10.0 发布说明](https://github.com/tian827193936/InterAI/releases/tag/v0.10.0) · [查看小米 15 真机截图](docs/xiaomi15-workspace-0100.png)
 
 <img alt="配对页" src="docs/mobile-pair.png" width="215"> <img alt="新建会话" src="docs/mobile-home.png" width="215"> <img alt="审批示例" src="docs/mobile-approval.png" width="215">
 
@@ -20,7 +20,7 @@
 1. 在电脑上打开 [InterAI 本机工作台](http://127.0.0.1:4317/)。首次使用 Windows 安装版时，勾选要共享的工作目录，点「保存共享范围」。如果服务没有运行，请按下方说明启动。
 2. 点击右上角「连接手机」并检查项目范围。局域网使用「局域网」标签，选择与手机相同的可信 Wi-Fi 对应的 WLAN 地址。外出使用「外网 · Tailscale」标签并按下文配置。默认配对 12 小时。若要长期使用自己的设备，先勾选「信任此设备 30 天」，再生成配对码。
 3. 选择手机端的打开方式。
-   - **Android 应用**（Android 8.0 及以上）从 [Android 0.8.0 发布页](https://github.com/tian827193936/InterAI/releases/tag/v0.8.0) 下载通用版 APK。首次打开点「添加电脑」，粘贴工作台的 HTTPS 地址或配对链接。也可以按下文构建个人版，首次打开会优先连接预置的 Tailscale 地址。
+   - **Android 应用**（Android 8.0 及以上）从 [0.10.0 发布页](https://github.com/tian827193936/InterAI/releases/tag/v0.10.0) 下载通用版 APK。首次打开点「添加电脑」，粘贴工作台的 HTTPS 地址或配对链接。也可以按下文构建个人版，首次打开会优先连接预置的 Tailscale 地址。
    - **手机浏览器**直接扫描工作台二维码，也可以手动输入工作台显示的 HTTPS 地址。
 4. 两种入口都使用自签名证书。遇到证书提示时，展开电脑上的「首次连接与证书核对」，逐项比对地址和完整 SHA-256 指纹。无法核实时请勿继续。不要关闭系统的证书检查。
 5. 按提示输入 8 位配对码。配对码 3 分钟内有效，只能成功使用一次，连续输错 5 次后需重新生成。
@@ -128,7 +128,7 @@ Android 前台服务会定期通过已配对的 HTTPS 入口查询指定会话�
 
 适用于 Windows 10/11 和 .NET Framework 4.8 或更新版本。图形安装包内含工作台、网页和服务依赖，运行时需要 Node.js 24+ 和 Codex CLI。仅查看 Git 状态和差异时需要 Git。无需 WSL 或 Android SDK。每台电脑使用各自的 Codex 项目和历史，不会复制其他电脑的登录信息或配对记录。
 
-1. 将稳定版 `InterAI-0.9.0-Setup.exe` 或本地测试版 `InterAI-0.10.0-Setup.exe` 复制到新电脑，用平时运行 Codex 的 Windows 账户打开。本地开发包没有 Windows 代码签名，请核对来源及配套的 SHA-256 文件。升级已有桌面版时，先从托盘退出，再运行新版安装程序。
+1. 将 `InterAI-0.10.0-Setup.exe` 复制到新电脑，用平时运行 Codex 的 Windows 账户打开。安装包没有 Windows 代码签名，请核对来源及配套的 SHA-256 文件。升级已有桌面版时，先从托盘退出，再运行新版安装程序。
 2. 查看环境检测结果。缺少 [Node.js](https://nodejs.org/) 时先安装 24 LTS 或更新版本。支持原生 `codex.exe` 和 npm 的 `codex.cmd`，任一种已配置好即可。安装程序会检查 PATH、`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` 等常用目录。完全没有安装 CLI 时，可在 PowerShell 运行 `npm.cmd install -g @openai/codex`，再运行 `codex.cmd login`。「重新检测」会刷新状态。能检测到 CLI 不代表模型已登录或有可用额度。
 3. 如果想用移动数据远程访问，让新电脑和手机加入同一 Tailscale 网络。局域网内使用时可跳过。安装程序只提供环境检查、下载链接和配置说明，不会替你安装或登录这些外部软件。
 4. 点「安装 InterAI」。程序安装在 `%LOCALAPPDATA%\Programs\InterAI`。可选「登录 Windows 时启动」，首次安装默认关闭。完成后点「打开工作台」，按首次引导选择并保存工作目录。一般无需勾选安装目录。如果曾在默认的 InterAI 目录新建会话，保留其勾选即可继续访问。
