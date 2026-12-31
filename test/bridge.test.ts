@@ -3,6 +3,9 @@ import { resolve } from 'node:path'
 import { test } from 'node:test'
 import { Bridge } from '../src/bridge.ts'
 import { Rpc } from '../src/client.ts'
+import { parseRequest } from '../src/access.ts'
+import { displayItem } from '../src/codex-view.ts'
+import { JPEG_PREFIX, MAX_IMAGE_EDGE, MAX_IMAGE_URL, MAX_MESSAGE_BYTES, limitPreviews } from '../src/images.ts'
 import type { Update } from '../src/protocol.ts'
 
 const root = { id: 'p', cwd: resolve('allowed'), name: '业务项目' }
@@ -11,6 +14,8 @@ const joined = { thread, cwd: root.cwd, model: 'test-model', sandbox: { type: 'w
 const outside = { ...thread, id: 'other', cwd: resolve('allowed-neighbor'), preview: 'PRIVATE' }
 const first = { id: 'one', status: 'completed', items: [{ id: 'a', type: 'agentMessage', text: '一' }] }
 const second = { id: 'two', status: 'completed', items: [{ id: 'a', type: 'agentMessage', text: '二' }] }
+// A 1 x 1 white JPEG generated for these tests.
+const jpeg = JPEG_PREFIX + '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AD//Z'
 
 function fixture() {
   const pushes: Update[] = []
@@ -119,6 +124,87 @@ test('新建采用工作区写入与用户审批，执行中改用 steer，停�
   assert.equal(latest('state').status, 'idle')
   assert.equal(latest('item').item.status, 'stopped')
   await assert.rejects(bridge.handle({ type: 'stop', threadId: 't', turnId: 'now' }))
+})
+
+test('允许纯图和图文，拒绝超限、损坏或外部图片，不能悄悄只发送文字', () => {
+  const request = (images: unknown, text = '看图') => JSON.stringify({
+    id: 1, action: { type: 'send', threadId: 't', text, images, path: 'ignored' }
+  })
+  assert.deepEqual(parseRequest(request([jpeg], '')), {
+    id: 1, action: { type: 'send', threadId: 't', text: '', images: [jpeg] }
+  })
+  assert.ok(parseRequest(request(Array(4).fill(jpeg))))
+  assert.equal(parseRequest(request([], '  ')), undefined)
+  assert.equal(parseRequest(request([jpeg], 'x'.repeat(32_001))), undefined)
+  const data = Buffer.from(jpeg.slice(JPEG_PREFIX.length), 'base64')
+  const frame = data.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.ok(frame > 0)
+  data.writeUInt16BE(MAX_IMAGE_EDGE + 1, frame + 5)
+  const large = JPEG_PREFIX + data.toString('base64')
+  data.writeUInt16BE(1, frame + 5)
+  data.writeUInt16BE(0xffff, frame + 2)
+  const broken = JPEG_PREFIX + data.toString('base64')
+  for (const invalid of [
+    null, jpeg, [null], [{ url: jpeg }], Array(5).fill(jpeg), ['https://example.invalid/test.jpg'],
+    ['file:///photo.jpg'], ['data:image/png;base64,' + jpeg.slice(JPEG_PREFIX.length)],
+    [jpeg, jpeg.slice(0, -4)], [jpeg + '    '], [large], [broken], [jpeg + 'A'.repeat(MAX_IMAGE_URL)]
+  ]) assert.equal(parseRequest(request(invalid)), undefined)
+  const biggest = Array(4).fill('A'.repeat(MAX_IMAGE_URL))
+  assert.ok(Buffer.byteLength(request(biggest, '\u0000'.repeat(32_000))) <= MAX_MESSAGE_BYTES)
+})
+
+test('图片按选取顺序发送到 Codex，支持任务追加，重复事件只推送一次', async () => {
+  const { bridge, sent, notify, pushes, latest } = fixture()
+  await bridge.handle({ type: 'create', projectId: root.id })
+  await assert.rejects(bridge.handle({ type: 'send', threadId: 't', text: '图', images: ['file:///test.jpg'] }))
+  assert.equal(sent.length, 1)
+  await bridge.handle({ type: 'send', threadId: 't', text: '', images: [jpeg] })
+  assert.equal(sent.at(-1)?.method, 'turn/start')
+  const image = { type: 'image', url: jpeg }
+  assert.deepEqual(sent.at(-1)?.params, { threadId: 't', input: [image] })
+  // Insert a JPEG comment so we can distinguish two images without a second fixture.
+  const secondUrl = JPEG_PREFIX + Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0, 4, 65, 66]),
+    Buffer.from(jpeg.slice(JPEG_PREFIX.length), 'base64').subarray(2)
+  ]).toString('base64')
+  await bridge.handle({ type: 'send', threadId: 't', text: '对比', images: [secondUrl, jpeg] })
+  assert.equal(sent.at(-1)?.method, 'turn/steer')
+  const content = [{ type: 'text', text: '对比' }, { type: 'image', url: secondUrl }, image]
+  assert.deepEqual(sent.at(-1)?.params, { threadId: 't', expectedTurnId: 'now', input: content })
+  const item = { type: 'userMessage', id: 'photo', content }
+  notify('item/started', { item })
+  notify('item/completed', { item })
+  notify('turn/completed', { turn: { id: 'now', status: 'completed', items: [item] } })
+  assert.equal(pushes.filter(p => p.type === 'item' && p.item.images).length, 1)
+  assert.deepEqual(latest('item').item.images, [secondUrl, jpeg])
+  await bridge.handle({ type: 'open', threadId: 't' })
+  assert.deepEqual(latest('snapshot').data.items[0].images, [secondUrl, jpeg])
+})
+
+test('在同一连接重新打开刚创建的图片会话时，标题保留首条说明或图片消息', async () => {
+  for (const text of ['', '图一\n  图二']) {
+    const { bridge, answers, notify, latest } = fixture()
+    answers.set('thread/start', () => ({ ...joined, thread: { ...thread, preview: '' } }))
+    await bridge.handle({ type: 'create', projectId: root.id })
+    assert.equal(latest('snapshot').data.thread.title, '新会话')
+    const content = [...(text ? [{ type: 'text', text }] : []), { type: 'image', url: jpeg }]
+    notify('item/completed', { item: { type: 'userMessage', id: 'first', content } })
+    notify('item/completed', { item: { type: 'userMessage', id: 'next', content: [{ type: 'text', text: '追问' }] } })
+    await bridge.handle({ type: 'open', threadId: thread.id })
+    assert.equal(latest('snapshot').data.thread.title, text ? '图一 图二' : '图片消息')
+  }
+})
+
+test('历史只回显受限的内联图片，隐藏本地路径和外部地址并控制预览大小', () => {
+  const item = displayItem('turn', { type: 'userMessage', id: 'm', content: [
+    { type: 'image', url: 'https://example.invalid/photo.jpg' }, { type: 'localImage', url: 'file:///photo.jpg' },
+    { type: 'image', url: jpeg }
+  ] })
+  assert.deepEqual(item, { id: 'turn/m', role: 'user', text: '[图片]\n[图片]', images: [jpeg] })
+  const recent = { text: '', images: Array(4).fill('A'.repeat(MAX_IMAGE_URL)) }
+  assert.deepEqual(limitPreviews([{ text: '旧图', images: [jpeg] }, recent]), [
+    { text: '旧图\n[图片 × 1]' }, recent
+  ])
 })
 
 test('仅显示共享会话的对话和执行摘要，不转发内部推理、工具参数及原始日志', async () => {

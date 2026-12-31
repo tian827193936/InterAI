@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowUpRight, Bell, BellOff, ChevronDown, CircleAlert, Clock3, Folder, LoaderCircle, LogOut, Menu, MessageSquare,
+  ArrowUpRight, Bell, BellOff, ChevronDown, CircleAlert, Clock3, Folder, FolderCog, LoaderCircle, LogOut, Menu, MessageSquare,
   Monitor, PanelLeftClose, PanelLeftOpen, Plus, QrCode, RefreshCw, Search, SquarePen, X
 } from 'lucide-vue-next'
 import Chat from './Chat.vue'
 import Devices from './Devices.vue'
+import ProjectAccess from './ProjectAccess.vue'
+import ProjectPicker from './ProjectPicker.vue'
 import Pair from './Pair.vue'
 import { api, useConsole } from './console.ts'
 import Computers from './Computers.vue'
@@ -17,6 +19,8 @@ const local = ref(false)
 const drawer = ref(false)
 const collapsed = ref(false)
 const manage = ref(false)
+const managingProjects = ref(false)
+const pickingProject = ref(false)
 const choosing = ref(false)
 const pasted = ref('')
 const suggested = ref('')
@@ -31,11 +35,22 @@ const expiry = computed(() => pairing.value.expires
 let bootId = 0
 let retry: number | undefined
 const query = ref('')
+const keyword = computed(() => query.value.trim().toLowerCase())
 const hidden = ref(new Set<string>())
+const hiddenMatches = ref(new Set<string>())
+const folded = computed(() => keyword.value ? hiddenMatches.value : hidden.value)
+const waitingToSearch = ref(false)
 const { host, online, projects, threads, paging, loading, busy, loadingHistory, error,
-  state, draft, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
-  = useConsole(() => { stage.value = 'pair'; drawer.value = false })
+  searchAll, searching,
+  state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
+  = useConsole(() => {
+    stage.value = 'pair'
+    drawer.value = pickingProject.value = false
+    query.value = ''
+    hidden.value.clear()
+  })
 const project = computed(() => projects.value.find(p => p.id === state.value.thread.projectId))
+const canCreate = computed(() => online.value && !busy.value && projects.value.length > 0)
 const tailRecovery = computed(() => android && !online.value && host.value && computer.value && isTail(computer.value.url))
 const connecting = computed(() => {
   if (!android || !host.value || !computer.value) return '正在连接电脑上的 Codex…'
@@ -43,9 +58,27 @@ const connecting = computed(() => {
     ? '正在自动重连。可打开 Tailscale 确认连接，再返回此处。'
     : '正在自动重连，请检查手机和电脑是否在同一局域网。'
 })
-const groups = computed(() => projects.value.map(p => ({
-  ...p, rows: (threads.get(p.id) ?? []).filter(t => t.title.toLowerCase().includes(query.value.trim().toLowerCase()))
-})))
+const groups = computed(() => projects.value.flatMap(p => {
+  const rows = threads.get(p.id) ?? []
+  if (!keyword.value || p.name.toLowerCase().includes(keyword.value)) return [{ ...p, rows }]
+  const matches = rows.filter(t => t.title.toLowerCase().includes(keyword.value))
+  return matches.length ? [{ ...p, rows: matches }] : []
+}))
+const finding = computed(() => !!keyword.value && (waitingToSearch.value || searching.value || loading.size > 0))
+watch([keyword, online], ([text, connected], _, onCleanup) => {
+  hiddenMatches.value.clear()
+  waitingToSearch.value = !!text && connected
+  if (!text) { void searchAll(false); return }
+  if (!connected) return
+  const timer = window.setTimeout(() => {
+    waitingToSearch.value = false
+    void searchAll()
+  }, 220)
+  onCleanup(() => clearTimeout(timer))
+})
+watch(projects, value => {
+  if (!value.length) pickingProject.value = false
+})
 const status = { idle: '空闲', active: '运行中', approval: '待确认', error: '有错误' }
 function time(seconds: number) {
   if (!seconds) return ''
@@ -54,11 +87,16 @@ function time(seconds: number) {
     ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     : (d.getMonth() + 1) + '/' + d.getDate()
 }
-function create(projectId = project.value?.id) {
-  if (!projectId || busy.value) return
-  fresh(projectId)
-  hidden.value.delete(projectId)
-  drawer.value = false
+function create(projectId?: string) {
+  if (!canCreate.value) return
+  if (!projectId && projects.value.length > 1) {
+    pickingProject.value = true
+    return
+  }
+  const id = projectId ?? projects.value[0].id
+  fresh(id)
+  hidden.value.delete(id)
+  drawer.value = pickingProject.value = false
   query.value = ''
 }
 function enter(info: Pairing) {
@@ -81,8 +119,6 @@ function change(code: string) {
   choosing.value = false
   verification.value = undefined
   pasted.value = ''
-  query.value = ''
-  hidden.value.clear()
   reset()
   pairing.value = {}
   suggested.value = code
@@ -133,7 +169,11 @@ async function logout() {
   } catch (e) { report(e); drawer.value = false }
 }
 function back() {
+  const preview = document.querySelector<HTMLDialogElement>('dialog.ia-preview[open]')
+  if (preview) { preview.close(); return true }
   if (choosing.value) picker.value?.back()
+  else if (pickingProject.value) pickingProject.value = false
+  else if (managingProjects.value) managingProjects.value = false
   else if (manage.value) manage.value = false
   else if (drawer.value) drawer.value = false
   else return false
@@ -170,7 +210,7 @@ function followNotification() {
   if (!pendingLink || busy.value) return
   const { target, threadId } = pendingLink
   pendingLink = undefined
-  drawer.value = choosing.value = false
+  drawer.value = choosing.value = pickingProject.value = false
   if (computer.value?.url === target.url && online.value) {
     void open(threadId)
     return
@@ -238,28 +278,31 @@ onUnmounted(() => {
         <button class="glyph desktop" aria-label="收起侧栏" @click="collapsed = true"><PanelLeftClose /></button>
         <button class="glyph phone" aria-label="关闭" @click="drawer = false"><X /></button>
       </div>
-      <button class="primary new" data-testid="new" :disabled="!online || busy" @click="create()">
+      <button class="primary new" data-testid="new" :disabled="!canCreate" @click="create()">
         <SquarePen :size="17" />新建会话
       </button>
       <label class="searchbar"><Search :size="16" />
-        <input data-testid="search" v-model="query" placeholder="搜索会话" aria-label="搜索会话">
+        <input data-testid="search" v-model="query" placeholder="搜索项目或会话" aria-label="搜索会话">
         <button v-if="query" aria-label="清除搜索" @click="query = ''"><X :size="16" /></button>
       </label>
-      <div class="section-title">项目与会话
+      <div class="section-title">{{ keyword ? '搜索结果' : '项目与会话' }}
+        <span v-if="projects.length" class="sidebar-total">{{ groups.length }} 个项目</span>
         <button class="glyph" aria-label="刷新会话" :disabled="!online" @click="refresh">
-          <RefreshCw :class="{ rotating: loading.size }" />
+          <RefreshCw :class="{ rotating: loading.size || finding }" />
         </button>
       </div>
-      <nav aria-label="项目与会话">
-        <div v-for="p in groups" :key="p.id" class="group">
-          <div class="folder">
-            <button @click="hidden.has(p.id) ? hidden.delete(p.id) : hidden.add(p.id)" :aria-expanded="!hidden.has(p.id)">
-              <ChevronDown :size="14" :class="{ folded: hidden.has(p.id) }" />
+      <nav aria-label="项目与会话" :aria-busy="finding">
+        <div v-for="p in groups" :key="p.id" class="group" :data-project-id="p.id">
+          <div class="folder" :class="{ 'folder-current': projects.length > 1 && p.id === project?.id }">
+            <button :aria-label="p.name" :title="p.name" :aria-expanded="!folded.has(p.id)"
+              @click="folded.has(p.id) ? folded.delete(p.id) : folded.add(p.id)">
+              <ChevronDown :size="14" :class="{ folded: folded.has(p.id) }" />
               <Folder :size="17" /><span class="ellipsis">{{ p.name }}</span>
+              <small class="folder-count">{{ p.rows.length }}{{ paging.get(p.id) ? '+' : '' }}</small>
             </button>
             <button class="glyph" :aria-label="'在 ' + p.name + ' 中新建会话'" :disabled="busy || !online" @click="create(p.id)"><Plus /></button>
           </div>
-          <template v-if="!hidden.has(p.id)">
+          <template v-if="!folded.has(p.id)">
             <button v-for="t in p.rows" :key="t.id" class="thread" data-testid="thread"
               :class="{ selected: t.id === state.thread.id }" :title="t.title" :disabled="busy || !online"
               @click="drawer = false; open(t.id)">
@@ -267,11 +310,14 @@ onUnmounted(() => {
               <i v-else class="dot" :class="t.status" :aria-label="status[t.status]"></i>
               <span class="ellipsis">{{ t.title }}</span><small>{{ time(t.updatedAt) }}</small>
             </button>
-            <p class="nav-note" v-if="!p.rows.length">{{ loading.has(p.id) ? '正在加载…' : query ? '没有匹配的会话' : '暂无会话' }}</p>
+            <p class="nav-note" v-if="!p.rows.length">{{ loading.has(p.id) ? '正在加载…' : '暂无会话' }}</p>
             <button class="nav-note" v-if="paging.get(p.id)" :disabled="loading.has(p.id)"
               @click="list(p.id, paging.get(p.id) || undefined)">加载更多</button>
           </template>
         </div>
+        <p v-if="keyword && !groups.length" class="nav-empty" role="status">
+          {{ finding ? '正在搜索…' : '没有匹配的项目或会话' }}
+        </p>
       </nav>
       <div v-if="android" class="device-tools">
         <button v-if="canNotify" class="task-alerts" :aria-pressed="enabled" aria-label="任务完成通知"
@@ -300,21 +346,29 @@ onUnmounted(() => {
       <header class="topbar">
         <button class="glyph phone" data-testid="menu" aria-label="会话菜单" @click="drawer = true; refresh()"><Menu /></button>
         <button class="glyph desktop" v-if="collapsed" aria-label="展开侧栏" @click="collapsed = false"><PanelLeftOpen /></button>
-        <span class="crumb desktop"><Folder :size="16" />{{ project?.name ?? 'InterAI' }}</span><span class="slash desktop">/</span>
+        <span class="crumb desktop" :title="project?.name"><Folder :size="16" />
+          <span class="ellipsis">{{ project?.name ?? 'InterAI' }}</span>
+        </span><span class="slash desktop">/</span>
         <div class="current">
-          <strong class="ellipsis">{{ state.thread.title }}</strong>
-          <small class="phone"><i class="dot" :class="{ up: online }"></i>{{ project?.name || 'InterAI' }} ·
-            {{ online ? state.thread.status === 'idle' ? '已连接' : status[state.thread.status] : '重连中' }}</small>
+          <strong class="ellipsis">{{ project ? state.thread.title : '项目与会话' }}</strong>
+          <small class="phone">
+            <i class="dot" :class="{ up: online }"></i>
+            <span class="ellipsis">{{ project?.name || 'InterAI' }}</span> ·
+            {{ online ? state.thread.status === 'idle' ? '已连接' : status[state.thread.status] : '重连中' }}
+          </small>
         </div>
         <span class="state-pill desktop" v-if="state.thread.status !== 'idle'">
           <i class="dot" :class="state.thread.status"></i>{{ status[state.thread.status] }}
         </span>
         <div class="top-actions">
           <button v-if="android" class="glyph" aria-label="我的电脑" :disabled="busy" @click="choose()"><Monitor /></button>
+          <button class="quiet connect" v-if="local" aria-label="管理项目" title="管理项目" @click="managingProjects = true">
+            <FolderCog :size="17" /><span class="desktop">管理项目</span>
+          </button>
           <button class="quiet connect" v-if="local" aria-label="连接手机" @click="manage = true">
             <QrCode :size="17" /><span class="desktop">连接手机</span>
           </button>
-          <button class="glyph phone" aria-label="新建会话" @click="create()" :disabled="busy || !online"><SquarePen /></button>
+          <button class="glyph phone" aria-label="新建会话" @click="create()" :disabled="!canCreate"><SquarePen /></button>
         </div>
       </header>
       <div class="banner" :class="{ recovery: tailRecovery }" v-if="error || !online" role="status">
@@ -327,9 +381,19 @@ onUnmounted(() => {
         <button v-else-if="!online" @click="connect()">重连</button>
         <button v-else aria-label="关闭提示" @click="error = ''"><X :size="16" /></button>
       </div>
-      <Chat :key="state.thread.id || state.thread.projectId" :data="state" :online="online" :busy="busy"
+      <Chat v-if="project" :key="state.thread.id || state.thread.projectId" :data="state" :online="online" :busy="busy"
+        v-model:images="images" :image-enabled="imageEnabled"
         :loading-history="loadingHistory" v-model:draft="draft" @history="history" @send="send" @stop="stop" @decide="decide" />
+      <section v-else-if="online" class="no-project">
+        <span class="scan"><Folder :size="24" /></span>
+        <h2>暂无共享项目</h2>
+        <p>{{ local ? '选择要共享的项目，即可在电脑和手机上查看会话。' : '请在电脑工作台打开「管理项目」，选择要共享的项目。' }}</p>
+        <button v-if="local" class="quiet" @click="managingProjects = true"><FolderCog :size="16" />选择共享项目</button>
+      </section>
     </main>
+    <ProjectPicker v-if="pickingProject" :projects="projects" :current="project?.id" :disabled="!canCreate"
+      @close="pickingProject = false" @pick="create" />
+    <ProjectAccess v-if="local && managingProjects" @close="managingProjects = false" />
     <Devices v-if="local && manage" :projects="projects" @close="manage = false" />
   </div>
 </template>

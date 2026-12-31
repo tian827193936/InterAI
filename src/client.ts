@@ -123,7 +123,7 @@ export async function connect(daemon: Daemon, name = 'interai_probe') {
   })
   try {
     await once(ws, 'open', { signal: AbortSignal.timeout(7_000) })
-    await rpc.call('initialize', { clientInfo: { name, version: '0.3.0' } })
+    await rpc.call('initialize', { clientInfo: { name, version: '0.7.0' } })
     ws.send(JSON.stringify({ method: 'initialized' }))
     return { rpc, close }
   } catch (error) {

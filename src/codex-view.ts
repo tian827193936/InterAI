@@ -1,4 +1,6 @@
 import type { ChatItem, Thread } from './protocol.ts'
+import { isImage } from './image-input.ts'
+import { MAX_IMAGES } from './images.ts'
 
 export type Status = { type: string; activeFlags?: string[] }
 export type ThreadInfo = {
@@ -8,7 +10,7 @@ export type ThreadInfo = {
 export type Change = { path: string; diff: string; kind?: { type: string } }
 export type Item = {
   type: string; id: string; text?: string; status?: string
-  content?: { type: string; text?: string }[]
+  content?: { type: string; text?: string; url?: string }[]
   command?: string; exitCode?: number | null; changes?: Change[]
   tool?: string; server?: string; query?: string
 }
@@ -45,8 +47,15 @@ export function displayItem(turnId: string, item: Item, started = false): ChatIt
   const status = activityStatus(item.status, started)
   switch (item.type) {
     case 'userMessage': {
-      const text = item.content?.map(part => part.type === 'text' ? part.text : '[附件]').join('\n')
-      if (text) return { id, role: 'user', text: clipped(text) }
+      const images: string[] = []
+      const parts: string[] = []
+      for (const part of item.content ?? []) {
+        if (part.type === 'text') parts.push(part.text ?? '')
+        else if (part.type === 'image' && images.length < MAX_IMAGES && isImage(part.url)) images.push(part.url)
+        else parts.push(part.type === 'image' || part.type === 'localImage' ? '[图片]' : '[附件]')
+      }
+      const text = clipped(parts.join('\n'))
+      if (text || images.length) return { id, role: 'user', text, ...(images.length ? { images } : {}) }
       return
     }
     case 'agentMessage':

@@ -12,6 +12,8 @@ declare global {
     InterAI?: {
       defaults(): string
       postMessage(value: string): void
+      postChunk?(id: number, index: number, total: number, chunk: string): void
+      pickImages?(requestId: number, remaining: number): void
       openTailscale(): void
       notifications?(): string
       setNotifications?(enabled: boolean): void
@@ -19,6 +21,8 @@ declare global {
       takeNotification?(): string
     }
     __interAIReceive?: (event: Reply | SocketEvent) => void
+    __interAIChunk?: (index: number, total: number, chunk: string) => void
+    __interAIImages?: (id: number, images: string[], error: string) => void
     __interAIBack?: () => boolean
     __interAINotifications?: () => void
     __interAINotification?: () => void
@@ -85,10 +89,27 @@ export async function forget(item: Computer) {
 let sequence = 0
 const callbacks = new Map<number, (reply: Reply) => void>()
 const sockets = new Map<number, AndroidSocket>()
+const chunkSize = 64 * 1024
 if (android) {
   window.__interAIReceive = event => {
     if ('socketId' in event) sockets.get(event.socketId)?.receive(event)
     else callbacks.get(event.id)?.(event)
+  }
+  // Native dispatch posts one uninterrupted sequence of chunks per event.
+  let parts: string[] = []
+  let count = 0
+  window.__interAIChunk = (index, total, chunk) => {
+    if (index === 0) { parts = []; count = total }
+    if (index !== parts.length || total !== count || total < 1 || total > 512 || chunk.length > chunkSize) {
+      parts = []
+      return
+    }
+    parts.push(chunk)
+    if (parts.length === total) {
+      const payload = parts.join('')
+      parts = []
+      window.__interAIReceive?.(JSON.parse(payload))
+    }
   }
 }
 
@@ -108,8 +129,18 @@ function call<T>(method: Method, target: Computer, args?: { code?: string; socke
       else resolve(result as T)
     })
     try {
-      android.postMessage(JSON.stringify({ id, method, url: target.url,
-        fingerprint: target.fingerprint || undefined, ...args }))
+      const payload = JSON.stringify({ id, method, url: target.url,
+        fingerprint: target.fingerprint || undefined, ...args })
+      if (payload.length <= chunkSize || !android.postChunk) android.postMessage(payload)
+      else {
+        // Keep surrogate pairs intact when passing fixed-length chunks through WebView.
+        const safe = payload.replace(/[\ud800-\udfff]/g, ch => '\\u' + ch.charCodeAt(0).toString(16))
+        const total = Math.ceil(safe.length / chunkSize)
+        if (total > 80) throw new Error('消息过大')
+        for (let i = 0; i < total; ++i) {
+          android.postChunk(id, i, total, safe.slice(i * chunkSize, (i + 1) * chunkSize))
+        }
+      }
     } catch { callbacks.get(id)?.({ id, error: '手机网络组件不可用，请重新打开应用。' }) }
   })
 }

@@ -23,6 +23,8 @@ import javax.net.ssl.SSLException;
 public final class PhoneBridge {
     private final Activity activity;
     private final WebView web;
+    private final ImagePicker images;
+    private final BridgeChunks chunks = new BridgeChunks();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicReference<String> notification = new AtomicReference<>("");
     private volatile boolean disposed;
@@ -34,6 +36,17 @@ public final class PhoneBridge {
     PhoneBridge(Activity activity, WebView web) {
         this.activity = activity;
         this.web = web;
+        images = new ImagePicker(activity, web);
+    }
+
+    @JavascriptInterface public void pickImages(long requestId, int remaining) {
+        activity.runOnUiThread(() -> {
+            if (!disposed) images.open(requestId, remaining);
+        });
+    }
+
+    void imageResult(int resultCode, Intent data) {
+        if (!disposed) images.result(resultCode, data);
     }
 
     @JavascriptInterface public String defaults() {
@@ -101,16 +114,29 @@ public final class PhoneBridge {
 
     @JavascriptInterface public void postMessage(String raw) {
         if (disposed || raw == null || raw.length() > 400_000) return;
-        try { worker.execute(() -> process(raw)); }
+        chunks.clear();
+        enqueue(raw, -1);
+    }
+
+    @JavascriptInterface public void postChunk(int id, int index, int total, String chunk) {
+        if (disposed) return;
+        String raw = chunks.append(id, index, total, chunk);
+        if (raw != null) enqueue(raw, id);
+    }
+
+    private void enqueue(String raw, int expectedId) {
+        try { worker.execute(() -> process(raw, expectedId)); }
         catch (RejectedExecutionException closed) { /* Activity already gone. */ }
     }
 
-    private void process(String raw) {
+    private void process(String raw, int expectedId) {
         if (disposed) return;
-        int id = -1;
+        int id = expectedId;
         try {
             JSONObject req = new JSONObject(raw);
-            id = req.getInt("id");
+            int requestId = req.getInt("id");
+            if (expectedId != -1 && requestId != expectedId) throw new IllegalArgumentException();
+            id = requestId;
             String method = req.getString("method");
             String url = req.getString("url");
             String fingerprint = req.optString("fingerprint");
@@ -177,8 +203,29 @@ public final class PhoneBridge {
         try {
             for (int i = 0; i < fields.length; i += 2) event.put((String)fields[i], fields[i+1]);
         } catch (JSONException invalid) { return; }
-        String script = "window.__interAIReceive && window.__interAIReceive(" + event + ")";
-        web.post(() -> { if (!disposed) web.evaluateJavascript(script, null); });
+        String json = event.toString();
+        if (json.length() <= BridgeChunks.SIZE) {
+            String script = "window.__interAIReceive && window.__interAIReceive(" + json + ")";
+            web.post(() -> { if (!disposed) web.evaluateJavascript(script, null); });
+            return;
+        }
+        int[] ends = BridgeChunks.eventEnds(json);
+        if (ends == null) {
+            if (event.has("socketId")) dispatch("socketId", event.optInt("socketId"), "type", "close", "code", 1009);
+            return;
+        }
+        // Quote chunks off the UI thread. A single post keeps concurrent socket and RPC events separate.
+        String[] scripts = new String[ends.length];
+        int start = 0;
+        for (int i = 0; i < ends.length; i++) {
+            scripts[i] = "window.__interAIChunk?.(" + i + "," + ends.length + ","
+                    + JSONObject.quote(json.substring(start, ends[i])) + ")";
+            start = ends[i];
+        }
+        web.post(() -> {
+            if (disposed) return;
+            for (String script : scripts) web.evaluateJavascript(script, null);
+        });
     }
 
     private void release() {
@@ -190,6 +237,8 @@ public final class PhoneBridge {
 
     void close() {
         disposed = true;
+        chunks.clear();
+        images.close();
         worker.execute(this::release);
         worker.shutdown();
     }

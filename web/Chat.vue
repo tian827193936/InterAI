@@ -2,10 +2,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronUp, CircleAlert,
-  FileCode2, FolderTree, ListChecks, LoaderCircle, ScanSearch, ShieldCheck, Square,
+  FileCode2, FolderTree, ImagePlus, ListChecks, LoaderCircle, ScanSearch, ShieldCheck, Square,
   SquareTerminal, Terminal, Wrench, X
 } from 'lucide-vue-next'
 import type { Snapshot } from '../src/protocol.ts'
+import { MAX_IMAGES } from '../src/images.ts'
+import { useImageInput } from './image-input.ts'
 import Markdown from './Markdown.vue'
 import './chat.css'
 
@@ -15,6 +17,8 @@ const props = defineProps<{
   busy: boolean
   loadingHistory: boolean
   draft: string
+  images: string[]
+  imageEnabled: boolean
 }>()
 const emit = defineEmits<{
   send: [text: string]
@@ -22,6 +26,7 @@ const emit = defineEmits<{
   decide: [approvalId: string, allow: boolean]
   history: []
   'update:draft': [value: string]
+  'update:images': [value: string[]]
 }>()
 
 const suggestions = [
@@ -37,11 +42,21 @@ const traceStatus = { running: '执行中', done: '完成', error: '失败', sto
 const timeline = ref<HTMLDivElement>()
 const content = ref<HTMLDivElement>()
 const editor = ref<HTMLTextAreaElement>()
+const preview = ref<HTMLDialogElement>()
+const previewImage = ref('')
+const { fileInput, imageError, pending, available, canPick, cancel, pick, selected, paste, remove }
+  = useImageInput(props, value => emit('update:images', value))
 const pinned = ref(true)
 const active = computed(() => !!props.data.turnId || ['active', 'approval'].includes(props.data.thread.status))
 const empty = computed(() => !active.value && !props.data.items.length && !props.data.approvals.length)
 const enabled = computed(() => props.online && !props.busy)
-const canSend = computed(() => enabled.value && !!props.draft.trim() && !props.data.approvals.length)
+const canSend = computed(() => enabled.value && !pending.value && !props.data.approvals.length &&
+  (props.images.length ? props.imageEnabled : !!props.draft.trim()))
+
+function showImage(image: string) {
+  previewImage.value = image
+  preview.value?.showModal()
+}
 
 function toBottom() {
   pinned.value = true
@@ -89,6 +104,7 @@ function fill(prompt: string) {
 
 function submit() {
   if (!canSend.value) return
+  imageError.value = ''
   toBottom()
   emit('send', props.draft.trim())
 }
@@ -125,7 +141,15 @@ function onKey(event: KeyboardEvent) {
             </div>
           </div>
           <template v-for="item in data.items" :key="item.id">
-            <div v-if="item.role === 'user'" class="ia-user">{{ item.text }}</div>
+            <div v-if="item.role === 'user'" class="ia-user">
+              <div v-if="item.images?.length" class="ia-sent-images">
+                <button v-for="(image, i) in item.images" :key="i" type="button" class="ia-thumb"
+                  :aria-label="'预览图片 ' + (i + 1)" @click="showImage(image)">
+                  <img :src="image" alt="" loading="lazy">
+                </button>
+              </div>
+              <span v-if="item.text">{{ item.text }}</span>
+            </div>
             <article v-else-if="item.role === 'assistant'" class="ia-reply">
               <header><span><Terminal :size="16" :stroke-width="2.5" /></span>Codex</header>
               <Markdown :text="item.text" />
@@ -172,10 +196,35 @@ function onKey(event: KeyboardEvent) {
         </article>
       </div>
       <form class="ia-composer" @submit.prevent="submit">
+        <div v-if="images.length" class="ia-draft-images">
+          <div v-for="(image, i) in images" :key="i" class="ia-attachment">
+            <button type="button" class="ia-thumb" :aria-label="'预览图片 ' + (i + 1)" @click="showImage(image)">
+              <img :src="image" alt="">
+            </button>
+            <button type="button" class="ia-remove" :aria-label="'移除图片 ' + (i + 1)"
+              :disabled="busy || !!pending" @click="remove(i)"><X :size="14" /></button>
+          </div>
+        </div>
+        <div v-if="pending" class="ia-image-status" role="status">
+          <LoaderCircle class="ia-spin" :size="15" />正在处理图片…
+          <button type="button" @click="cancel">取消</button>
+        </div>
+        <div v-else-if="images.length && online && !imageEnabled" class="ia-image-status" role="alert">
+          请升级电脑端 InterAI，或移除图片后发送文字。
+        </div>
+        <div v-else-if="imageError" class="ia-image-status" role="alert">
+          {{ imageError }}<button type="button" aria-label="关闭图片提示" @click="imageError = ''"><X :size="16" /></button>
+        </div>
         <textarea ref="editor" aria-label="向 Codex 发送消息" :value="draft" :readonly="busy" rows="1"
-          :placeholder="data.approvals.length ? '请先处理审批请求' : active ? '追加指令…' : '给 Codex 发消息…'"
+          :placeholder="data.approvals.length ? '请先处理审批请求' : images.length ? '添加图片说明（可选）' : active ? '追加指令…' : '给 Codex 发消息…'"
+          @paste="paste"
           @input="emit('update:draft', ($event.target as HTMLTextAreaElement).value)" @keydown="onKey"></textarea>
         <div class="ia-actions">
+          <template v-if="available">
+            <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="selected">
+            <button type="button" class="ia-add-image" aria-label="添加图片" :title="`添加图片（最多 ${MAX_IMAGES} 张）`"
+              :disabled="!canPick" @click="pick"><ImagePlus :size="21" /></button>
+          </template>
           <span class="ia-model"><SquareTerminal :size="16" /><span>{{ data.model || 'Codex' }}</span></span>
           <button v-if="data.turnId" type="button" class="ia-stop"
             :disabled="!enabled" @click="emit('stop')"><Square :size="11" fill="currentColor" />中断</button>
@@ -186,5 +235,9 @@ function onKey(event: KeyboardEvent) {
         </div>
       </form>
     </div>
+    <dialog ref="preview" class="ia-preview" aria-label="图片预览" @click.self="preview?.close()" @close="previewImage = ''">
+      <button type="button" aria-label="关闭图片预览" @click="preview?.close()"><X :size="22" /></button>
+      <img v-if="previewImage" :src="previewImage" alt="图片预览">
+    </dialog>
   </section>
 </template>

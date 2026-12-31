@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core'
 import { WebSocketServer } from 'ws'
 
 // Exercise the compiled web app without starting the real service or contacting Codex.
-async function fixture(t, mobile) {
+async function fixture(t, mobile, imageInput) {
   const project = { id: 'p0', name: 'InterAI' }
   const thread = (id, title) => ({
     id, title, projectId: project.id, updatedAt: Math.floor(Date.now() / 1000), status: 'idle'
@@ -83,7 +83,7 @@ async function fixture(t, mobile) {
     if (!paired) return socket.close(4001)
     client = socket
     const send = update => socket.send(JSON.stringify(update))
-    send({ type: 'ready', projects: [project], host: 'Workstation' })
+    send({ type: 'ready', projects: [project], host: 'Workstation', imageInput })
     socket.on('message', raw => {
       const { id, action } = JSON.parse(raw)
       const { type, threadId } = action
@@ -99,7 +99,7 @@ async function fixture(t, mobile) {
       }
       if (type === 'history') send({ type, threadId, items: [{ id: 'old', role: 'user', text: '上一次的讨论' }] })
       if (type === 'send') {
-        send({ type: 'item', threadId, item: { id: 'q2', role: 'user', text: action.text } })
+        send({ type: 'item', threadId, item: { id: 'q2', role: 'user', text: action.text, images: action.images } })
         send({ type: 'state', threadId, status: 'active', turnId: 'running' })
         send({ type: 'item', threadId, item: { id: 'r', role: 'assistant', text: '正在检查' } })
       }
@@ -119,6 +119,95 @@ async function fixture(t, mobile) {
   }
   return { origin: 'http://127.0.0.1:' + server.address().port, actions, invites, code, push, restart }
 }
+
+test('Web photo picker, preview, image-only send, and paste into a follow-up', async t => {
+  const mock = await fixture(t, false, true)
+  const browser = await chromium.launch({ channel: 'chrome' })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 } })
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', route => new URL(route.request().url()).origin === mock.origin
+    ? route.continue() : route.abort())
+  await page.goto(mock.origin)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const choose = button('添加图片')
+  const send = button('发送消息')
+  const remove = button('移除图片 1')
+  const input = page.getByLabel('向 Codex 发送消息')
+  const images = page.locator('input[type=file]')
+  const sends = () => mock.actions.filter(a => a.type === 'send')
+
+  await choose.waitFor()
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 3072
+    canvas.height = 1536
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#305ede'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  const file = { name: 'demo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') }
+  await images.setInputFiles({ ...file, buffer: Buffer.from('invalid') })
+  assert.match(await page.getByRole('alert').innerText(), /无法读取图片/)
+  assert.equal(await send.isDisabled(), true)
+  const picked = page.waitForEvent('filechooser')
+  await choose.click()
+  const chooser = await picked
+  assert.equal(chooser.isMultiple(), true)
+  await chooser.setFiles(file)
+  await remove.waitFor()
+  await button('预览图片 1').click()
+  await button('关闭图片预览').click()
+  await remove.click()
+  assert.equal(await send.isDisabled(), true)
+  assert.equal(sends().length, 0)
+
+  await images.setInputFiles(file)
+  await remove.waitFor()
+  await send.click()
+  await button('中断').waitFor()
+  await remove.waitFor({ state: 'hidden' })
+  assert.equal(sends().length, 1)
+  const action = sends()[0]
+  assert.equal(action.text, '')
+  assert.equal(action.images.length, 1)
+  const [header, content] = action.images[0].split(',')
+  assert.equal(header, 'data:image/jpeg;base64')
+  assert.ok(Buffer.byteLength(content, 'base64') <= 768 * 1024)
+  await button('预览图片 1').click()
+  const dimensions = await page.locator('dialog.ia-preview img').evaluate(async img => {
+    await img.decode()
+    return [img.naturalWidth, img.naturalHeight]
+  })
+  assert.ok(dimensions[0] <= 2048 && dimensions[0] === 2 * dimensions[1])
+  await button('关闭图片预览').click()
+
+  await input.fill('看看这几张图')
+  await input.evaluate(async target => {
+    const data = new DataTransfer()
+    const canvas = document.createElement('canvas')
+    const blob = await new Promise(resolve => canvas.toBlob(resolve))
+    data.items.add(new File([blob], 'paste.png', { type: 'image/png' }))
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  await remove.waitFor()
+  await images.setInputFiles([file, file, file, file])
+  await button('移除图片 4').waitFor()
+  assert.match(await page.getByRole('alert').innerText(), /最多添加 4 张图片/)
+  assert.equal(await choose.isDisabled(), true)
+  assert.equal(await button('移除图片 5').count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await button('追加指令').click()
+  await remove.waitFor({ state: 'hidden' })
+  assert.equal(sends().length, 2)
+  assert.equal(sends()[1].text, '看看这几张图')
+  assert.equal(sends()[1].images.length, 4)
+  assert.equal(await input.inputValue(), '')
+  assert.deepEqual(errors, [])
+})
 
 for (const [name, width, height] of [['mobile', 390, 844], ['desktop', 1366, 864]]) {
   test('InterAI ' + name, async t => {

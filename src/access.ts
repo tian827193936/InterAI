@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import type { Action, Request } from './protocol.ts'
+import { validImages } from './image-input.ts'
 
 export const sessionSeconds = 12 * 3600
 export const trustedSeconds = 30 * 24 * 3600
@@ -106,11 +107,14 @@ export function parseRequest(raw: string): Request | undefined {
     case 'history':
       if (id(threadId) && cursor(a.cursor)) action = { type, threadId, cursor: a.cursor }
       break
-    case 'send':
-      if (id(threadId) && typeof text === 'string' && text.trim() && text.length <= 32_000) {
-        action = { type, threadId, text }
+    case 'send': {
+      const images = a.images === undefined ? [] : a.images
+      if (id(threadId) && typeof text === 'string' && text.length <= 32_000 &&
+          validImages(images) && (text.trim() || images.length)) {
+        action = { type, threadId, text, ...(images.length ? { images } : {}) }
       }
       break
+    }
     case 'stop':
       if (id(threadId) && id(turnId)) action = { type, threadId, turnId }
       break

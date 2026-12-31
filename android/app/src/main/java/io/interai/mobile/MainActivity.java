@@ -119,6 +119,10 @@ public final class MainActivity extends Activity {
         });
     }
     @Override public void onBackPressed() { goBack(); }
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == ImagePicker.REQUEST && bridge != null) bridge.imageResult(resultCode, data);
+    }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (bridge != null && bridge.receiveNotification(intent)) {

@@ -1,21 +1,13 @@
-import { isAbsolute, relative } from 'node:path'
+import { indexedRoot, type Root } from './projects.ts'
 import { connect, runningDaemon, type Rpc } from './client.ts'
-import type { Project } from './protocol.ts'
 
-type Root = Project & { cwd: string }
 type State = 'running' | 'completed' | 'failed' | 'interrupted' | 'unavailable'
 type Client = Awaited<ReturnType<typeof connect>>
 type TurnPage = { data: { id: string; status: string }[]; nextCursor?: string | null }
 
 async function readStatus(rpc: Rpc, roots: Root[], threadId: string, turnId: string): Promise<State> {
   // Match Bridge.open's indexed scope check without resuming or subscribing to the thread.
-  const threads = await rpc.call<{ data: { id: string; cwd: string }[] }>('thread/list', {
-    cwd: roots.map(p => p.cwd), includedThreadIds: [threadId],
-    sourceKinds: ['cli', 'vscode', 'exec', 'appServer'], archived: false, limit: 1
-  }, 5000)
-  const thread = threads.data.find(t => t.id === threadId)
-  if (!thread?.cwd || !isAbsolute(thread.cwd) ||
-      !roots.some(p => relative(p.cwd, thread.cwd) === '')) return 'unavailable'
+  if (!await indexedRoot(rpc, roots, threadId, 5000)) return 'unavailable'
 
   // A new turn may already have started while the device was offline.
   // Bound the search and never infer a result from another turn or the thread status.

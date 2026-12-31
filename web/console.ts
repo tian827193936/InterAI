@@ -1,5 +1,6 @@
 import { computed, onUnmounted, reactive, ref } from 'vue'
 import type { Action, Project, Push, Snapshot, Thread } from '../src/protocol.ts'
+import { limitPreviews } from '../src/images.ts'
 import { android, androidApi, AndroidSocket, computer } from './android.ts'
 
 export async function api<T>(path: string, data?: object): Promise<T> {
@@ -27,14 +28,27 @@ export function useConsole(expired: () => void) {
   const host = ref('')
   const state = ref<Snapshot>(empty())
   const drafts = reactive(new Map<string, string>())
+  const imageEnabled = ref(false)
+  const imageDrafts = reactive(new Map<string, string[]>())
   const draftKey = computed(() => state.value.thread.id || 'new-' + state.value.thread.projectId)
   const draft = computed({
     get: () => drafts.get(draftKey.value) ?? '',
     set: text => drafts.set(draftKey.value, text)
   })
+  const images = computed<string[]>({
+    get: () => imageDrafts.get(draftKey.value) ?? [],
+    set: values => {
+      if (values.length) imageDrafts.set(draftKey.value, values)
+      else imageDrafts.delete(draftKey.value)
+    }
+  })
   const threads = reactive(new Map<string, Thread[]>())
   const paging = reactive(new Map<string, string | null>())
   const loading = reactive(new Set<string>())
+  const fetching = new Map<string, Promise<void>>()
+  const searching = ref(false)
+  let searchActive = false
+  let batch = 0
   const error = ref('')
   let socket: WebSocket | AndroidSocket | undefined
   let retry: number | undefined
@@ -54,7 +68,7 @@ export function useConsole(expired: () => void) {
       const timer = window.setTimeout(() => {
         pending.get(id)?.(readOnly ? interrupted : '等待电脑响应超时，请核对记录后再试。')
         ws.close()
-      }, 45_000)
+      }, action.type === 'send' && action.images?.length ? 120_000 : 45_000)
       pending.set(id, reason => {
         clearTimeout(timer)
         pending.delete(id)
@@ -72,14 +86,50 @@ export function useConsole(expired: () => void) {
   function report(reason: unknown) {
     error.value = reason instanceof Error ? reason.message : '连接失败，请检查网络。'
   }
-  async function list(projectId: string, cursor?: string) {
-    if (loading.has(projectId) || !online.value) return
+  function list(projectId: string, cursor?: string) {
+    const inflight = fetching.get(projectId)
+    if (inflight) return inflight
+    if (!online.value) return Promise.resolve()
     loading.add(projectId)
-    try { await request({ type: 'list', projectId, cursor }) }
-    catch (err) { report(err) }
-    finally { loading.delete(projectId) }
+    const job = request({ type: 'list', projectId, cursor }).catch(report).finally(() => {
+      if (fetching.get(projectId) === job) {
+        fetching.delete(projectId)
+        loading.delete(projectId)
+      }
+    })
+    fetching.set(projectId, job)
+    return job
   }
-  function refresh() { for (const p of projects.value) void list(p.id) }
+  // Limit concurrent requests even when the computer shares more projects than
+  // the websocket queue can hold. Search also visits unloaded pages.
+  async function loadProjects(refreshFirst: boolean) {
+    const current = ++batch
+    const queue = [...projects.value]
+    searching.value = searchActive
+    async function worker() {
+      while (online.value && current === batch) {
+        const next = queue.shift()
+        if (!next) return
+        const id = next.id
+        if (refreshFirst || !paging.has(id)) await list(id)
+        const seen = new Set<string>()
+        while (searchActive && online.value && current === batch) {
+          const cursor = paging.get(id)
+          if (!cursor || seen.has(cursor)) break
+          seen.add(cursor)
+          await list(id, cursor)
+        }
+      }
+    }
+    try { await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker)) }
+    finally { if (current === batch) searching.value = false }
+  }
+  async function searchAll(active = true) {
+    searchActive = active
+    if (active) await loadProjects(false)
+    else searching.value = false
+  }
+  function refresh() { void loadProjects(true) }
   async function act(run: () => Promise<void>, restoring = false) {
     if (busy.value || !online.value) return
     busy.value = true
@@ -94,6 +144,7 @@ export function useConsole(expired: () => void) {
       error.value = ''
       state.value = empty(projectId)
       sessionStorage.removeItem('thread')
+      sessionStorage.removeItem('threadProject')
     }
   }
   async function history() {
@@ -106,20 +157,26 @@ export function useConsole(expired: () => void) {
   }
   function send(text: string) {
     return act(async () => {
-      if (!text.trim() || text.length > 32_000) throw new Error('单条消息需在 1 到 32,000 字符之间。')
+      const attachments = [...images.value]
+      if (attachments.length && !imageEnabled.value) throw new Error('发送图片前请先升级电脑端 InterAI。')
+      if (!text.trim() && !attachments.length) throw new Error('请输入文字或添加图片。')
+      if (text.length > 32_000) throw new Error('单条消息不能超过 32,000 字符。')
       const { id, projectId } = state.value.thread
       if (!id) {
         const key = draftKey.value
         await request({ type: 'create', projectId })
         if (!state.value.thread.id) throw new Error('没有收到新会话。')
         drafts.delete(key)
+        imageDrafts.delete(key)
         draft.value = text
+        images.value = attachments
       }
       const target = state.value.thread
-      await request({ type: 'send', threadId: target.id, text })
+      await request({ type: 'send', threadId: target.id, text, ...(attachments.length ? { images: attachments } : {}) })
       drafts.delete(target.id)
+      imageDrafts.delete(target.id)
       if (!id) {
-        target.title = text.trim().replace(/\s+/g, ' ').slice(0, 100)
+        target.title = text.trim().replace(/\s+/g, ' ').slice(0, 100) || '图片消息'
         target.updatedAt = Math.floor(Date.now() / 1000)
         updateRow(target)
       }
@@ -145,12 +202,35 @@ export function useConsole(expired: () => void) {
       case 'error': error.value = e.message; return
       case 'ready': {
         online.value = true
+        imageEnabled.value = e.imageInput === true
         attempt = 0
         clearTimeout(timeout)
         host.value = e.host
+        const shared = new Set(e.projects.map(p => p.id))
+        const previous = view.thread.projectId || sessionStorage.getItem('threadProject')
+        const removed = !!previous && !shared.has(previous)
+        if (projects.value.some(p => !shared.has(p.id))) {
+          // Purge cached conversations and drafts associated with revoked directories.
+          for (const id of threads.keys()) {
+            if (!shared.has(id)) {
+              threads.delete(id)
+              paging.delete(id)
+            }
+          }
+          const keep = new Set(e.projects.flatMap(p =>
+            ['new-' + p.id, ...(threads.get(p.id) ?? []).map(row => row.id)]))
+          if (!removed && view.thread.id) keep.add(view.thread.id)
+          for (const key of drafts.keys()) if (!keep.has(key)) drafts.delete(key)
+          for (const key of imageDrafts.keys()) if (!keep.has(key)) imageDrafts.delete(key)
+        }
         projects.value = e.projects
-        if (!view.thread.projectId) state.value = empty(e.projects[0].id)
-        const old = view.thread.id || sessionStorage.getItem('thread')
+        if (removed || !shared.size) {
+          sessionStorage.removeItem('thread')
+          sessionStorage.removeItem('threadProject')
+          error.value = ''
+        }
+        if (removed || !view.thread.projectId || !shared.size) state.value = empty(e.projects[0]?.id)
+        const old = !removed && shared.size && (view.thread.id || sessionStorage.getItem('thread'))
         if (old) void act(() => request({ type: 'open', threadId: old }), true)
         refresh()
         return
@@ -165,6 +245,7 @@ export function useConsole(expired: () => void) {
       case 'snapshot':
         state.value = e.data
         sessionStorage.setItem('thread', e.data.thread.id)
+        sessionStorage.setItem('threadProject', e.data.thread.projectId)
         updateRow(e.data.thread)
         return
     }
@@ -173,6 +254,7 @@ export function useConsole(expired: () => void) {
       const index = view.items.findIndex(i => i.id === e.item.id)
       if (index < 0) view.items.push(e.item)
       else view.items[index] = e.item
+      if (e.item.images) limitPreviews(view.items)
     } else if (e.type === 'state') {
       view.turnId = e.turnId
       view.thread.status = e.status
@@ -182,12 +264,17 @@ export function useConsole(expired: () => void) {
     } else if (e.type === 'history') {
       const known = new Set(view.items.map(i => i.id))
       view.items.unshift(...e.items.filter(i => !known.has(i.id)))
+      limitPreviews(view.items)
       view.cursor = e.cursor
     }
   }
 
   function disconnect() {
     generation++
+    batch++
+    searching.value = false
+    loading.clear()
+    fetching.clear()
     clearTimeout(retry)
     clearTimeout(timeout)
     online.value = false
@@ -221,7 +308,10 @@ export function useConsole(expired: () => void) {
   function reset() {
     disconnect()
     sessionStorage.removeItem('thread')
+    sessionStorage.removeItem('threadProject')
     drafts.clear()
+    imageDrafts.clear()
+    imageEnabled.value = false
     threads.clear()
     paging.clear()
     host.value = ''
@@ -231,6 +321,6 @@ export function useConsole(expired: () => void) {
     expired()
   }
   onUnmounted(disconnect)
-  return { host, online, projects, threads, paging, loading, busy, loadingHistory, error,
-    state, draft, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
+  return { host, online, projects, threads, paging, loading, searching, searchAll, busy, loadingHistory, error,
+    state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
 }

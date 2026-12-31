@@ -21,6 +21,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import okio.Utf8;
 
 /** The packaged UI receives JSON messages only. Device credentials stay in this transport. */
 public final class Connection implements AutoCloseable {
@@ -31,6 +32,7 @@ public final class Connection implements AutoCloseable {
 
     private static final String PREFS = "interai_devices";
     private static final String COOKIE = "__Host-InterAI";
+    private static final int MAX_SEND_BYTES = 4 * 1024 * 1024 + 256 * 1024 + 1024;
     private static final MediaType JSON = MediaType.get("application/json");
     private final String origin;
     private final String pin;
@@ -207,7 +209,7 @@ public final class Connection implements AutoCloseable {
     }
 
     public synchronized boolean send(String data) {
-        return current != null && data != null && data.getBytes(StandardCharsets.UTF_8).length <= 192 * 1024
+        return current != null && data != null && Utf8.size(data) <= MAX_SEND_BYTES
                 && current.send(data);
     }
 

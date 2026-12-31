@@ -5,7 +5,7 @@ export type Thread = {
 }
 export type ChatItem = {
   id: string; role: 'user' | 'assistant' | 'command' | 'file' | 'tool' | 'notice'
-  text: string; detail?: string; status?: 'running' | 'done' | 'error' | 'stopped'
+  text: string; images?: string[]; detail?: string; status?: 'running' | 'done' | 'error' | 'stopped'
 }
 export type Approval = {
   id: string; title: string; detail: string; canAccept: boolean
@@ -19,7 +19,7 @@ export type Action =
   | { type: 'open'; threadId: string }
   | { type: 'create'; projectId: string }
   | { type: 'history'; threadId: string; cursor: string }
-  | { type: 'send'; threadId: string; text: string }
+  | { type: 'send'; threadId: string; text: string; images?: string[] }
   | { type: 'stop'; threadId: string; turnId: string }
   | { type: 'decide'; threadId: string; approvalId: string; allow: boolean }
 export type Update =
@@ -31,5 +31,5 @@ export type Update =
   | { type: 'approvals'; threadId: string; approvals: Approval[] }
   | { type: 'error'; message: string }
 export type Request = { id: number; action: Action }
-export type Push = Update | { type: 'ready'; projects: Project[]; host: string }
+export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean }
   | { type: 'ack'; id: number; error?: string }

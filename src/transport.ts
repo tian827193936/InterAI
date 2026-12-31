@@ -4,6 +4,7 @@ import { connect, runningDaemon } from './client.ts'
 import { Bridge } from './bridge.ts'
 import { parseRequest } from './access.ts'
 import type { Project, Push } from './protocol.ts'
+import { MAX_MESSAGE_BYTES } from './images.ts'
 
 export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: string })[], valid: () => boolean) {
   const push = (message: Push) => {
@@ -41,12 +42,15 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
   })
   let queue = Promise.resolve()
   let count = 0
+  let queuedBytes = 0
   ws.on('message', (raw, binary) => {
-    if (binary || count >= 32) return ws.close(1008)
+    if (binary || count >= 32 || !Buffer.isBuffer(raw) || queuedBytes + raw.length > 2 * MAX_MESSAGE_BYTES) return ws.close(1008)
+    const size = raw.length
     const request = parseRequest(raw.toString())
     if (!request) return ws.close(1008)
     const { id, action } = request
     count++
+    queuedBytes += size
     queue = queue.then(async () => {
       try {
         if (ws.readyState !== ws.OPEN) return
@@ -57,8 +61,9 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
         push({ type: 'ack', id, error: err instanceof Error ? err.message : '操作失败' })
       } finally {
         count--
+        queuedBytes -= size
       }
     })
   })
-  push({ type: 'ready', host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
+  push({ type: 'ready', imageInput: true, host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
 }

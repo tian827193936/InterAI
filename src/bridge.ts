@@ -1,18 +1,20 @@
-import { isAbsolute, relative } from 'node:path'
+import { indexedRoot, projectKey, sameRoot, visitThreads, type Root } from './projects.ts'
 import type { Rpc, ServerMessage } from './client.ts'
-import type { Action, ChatItem, Project, Snapshot, Thread, Update } from './protocol.ts'
+import type { Action, ChatItem, Snapshot, Thread, Update } from './protocol.ts'
 import { approvalFor, type Pending } from './codex-approval.ts'
+import { validImages } from './image-input.ts'
+import { limitPreviews } from './images.ts'
 import {
   clipped, displayItem, runtime, summary, turnItems,
   type Change, type Item, type Status, type ThreadInfo, type Turn
 } from './codex-view.ts'
 
-type Root = Project & { cwd: string }
 type Page<T> = { data: T[]; nextCursor?: string | null }
 type Joined = { thread: ThreadInfo; cwd: string; model: string; sandbox: { type: string } }
 type RpcId = string | number
 type View = {
   thread: Thread
+  untitled: boolean
   model?: string
   turnId: string | null
   lastFinished?: string
@@ -24,10 +26,6 @@ type View = {
 }
 
 class UserError extends Error {}
-const sources = ['cli', 'vscode', 'exec', 'appServer']
-function sameRoot(root: Root, cwd: string) {
-  return !!cwd && isAbsolute(cwd) && relative(root.cwd, cwd) === ''
-}
 
 const errors: Record<Action['type'], string> = {
   list: '无法获取会话列表，请刷新重试。',
@@ -46,6 +44,7 @@ export class Bridge {
   private projects: Root[]
   private emit: (update: Update) => void
   private view?: View
+  private index?: { rows: Map<string, Thread[]>; served: Set<string>; time: number }
   private joining?: { id: string; events: ServerMessage[] }
   private timer?: NodeJS.Timeout
   private disposed = false
@@ -82,12 +81,13 @@ export class Bridge {
           if (!action.cursor || action.cursor !== view.cursor) throw new UserError('历史记录已更新，请重新打开会话。')
           const page = await this.history(action.threadId, action.cursor)
           view.cursor = page.nextCursor
-          const items = page.data.flatMap(turnItems)
-          view.items = new Map([...items.map(i => [i.id, i] as const), ...view.items])
+          const items = limitPreviews(page.data.flatMap(turnItems))
+          const merged = new Map([...items.map(i => [i.id, i] as const), ...view.items])
+          view.items = new Map(limitPreviews([...merged.values()]).map(i => [i.id, i]))
           this.emit({ type: 'history', threadId: action.threadId, items, cursor: view.cursor })
           return
         }
-        case 'send': return await this.send(this.selected(action.threadId), action.text)
+        case 'send': return await this.send(this.selected(action.threadId), action.text, action.images)
         case 'stop': {
           const view = this.selected(action.threadId)
           if (!view.turnId || action.turnId !== view.turnId) throw new UserError('该轮任务已结束或已更换。')
@@ -127,11 +127,27 @@ export class Bridge {
   }
 
   private async list(root: Root, cursor?: string) {
-    const page = await this.rpc.call<Page<ThreadInfo>>('thread/list', {
-      cwd: root.cwd, sourceKinds: sources, archived: false, sortKey: 'updated_at', limit: 40, cursor
-    })
-    const threads = page.data.filter(t => sameRoot(root, t.cwd)).map(t => summary(t, root.id))
-    this.emit({ type: 'list', projectId: root.id, threads, cursor: page.nextCursor, append: !!cursor })
+    // One directory-independent pass per refresh avoids missing WSL threads in
+    // Codex's cwd filter. Cache only summaries from explicitly shared roots.
+    if (!this.index || (!cursor && (this.index.served.has(root.id) || Date.now() - this.index.time > 5000))) {
+      const rows = new Map<string, Thread[]>()
+      const shared = new Map(this.projects.map(p => [projectKey(p.cwd), p.id]))
+      await visitThreads(this.rpc, item => {
+        const id = shared.get(projectKey(item.cwd))
+        if (!id) return
+        const group = rows.get(id) ?? []
+        group.push(summary(item, id))
+        rows.set(id, group)
+      })
+      this.index = { rows, served: new Set(), time: Date.now() }
+    }
+    this.index.served.add(root.id)
+    const all = this.index.rows.get(root.id) ?? []
+    const offset = Number(cursor ?? 0)
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > all.length) throw new UserError('请刷新会话列表。')
+    const end = offset + 40
+    this.emit({ type: 'list', projectId: root.id, threads: all.slice(offset, end),
+      cursor: end < all.length ? String(end) : null, append: !!cursor })
   }
 
   private async history(threadId: string, cursor?: string) {
@@ -146,12 +162,7 @@ export class Bridge {
     if (this.view?.thread.id === id) return this.snapshot(this.view)
     // Reconnect may issue open without list. Resolve the id against the same
     // scoped index before any resume, which could otherwise load another project.
-    const page = await this.rpc.call<Page<ThreadInfo>>('thread/list', {
-      cwd: this.projects.map(p => p.cwd), includedThreadIds: [id],
-      sourceKinds: sources, archived: false, limit: 1
-    })
-    const found = page.data.find(t => t.id === id)
-    const root = found && this.projects.find(p => sameRoot(p, found.cwd))
+    const root = await indexedRoot(this.rpc, this.projects, id)
     if (!root || this.disposed) throw new UserError('会话不存在或未共享。')
 
     // Replay may start immediately after resume, before the history page arrives.
@@ -196,6 +207,7 @@ export class Bridge {
     }
     return {
       thread: summary(joined.thread, root.id), model: joined.model,
+      untitled: !joined.thread.name?.trim() && !joined.thread.preview?.trim(),
       turnId: null, items: new Map(), pending: new Map(), changes: new Map(), dirty: new Set()
     }
   }
@@ -215,16 +227,32 @@ export class Bridge {
   }
 
   private snapshot(view: View) {
+    const items = limitPreviews([...view.items.values()])
+    view.items = new Map(items.map(item => [item.id, item]))
+    // A new thread has no preview at creation. Reopening the same subscription
+    // uses this cached view without asking Codex for an updated title.
+    if (view.untitled && !view.cursor) {
+      const first = items.find(item => item.role === 'user')
+      if (first) {
+        view.thread.title = first.text.trim().replace(/\s+/g, ' ').slice(0, 100) || '图片消息'
+        view.untitled = false
+      }
+    }
     const data: Snapshot = {
       thread: { ...view.thread }, turnId: view.turnId, cursor: view.cursor, model: view.model,
-      items: [...view.items.values()], approvals: [...view.pending.values()].map(p => p.card)
+      items, approvals: [...view.pending.values()].map(p => p.card)
     }
     this.emit({ type: 'snapshot', data })
   }
 
-  private async send(view: View, text: string) {
-    if (!text.trim() || text.length > 32_000) throw new UserError('请输入 1 到 32000 个字符。')
-    const params = { threadId: view.thread.id, input: [{ type: 'text', text }] }
+  private async send(view: View, text: string, images: string[] = []) {
+    if (!validImages(images)) throw new UserError('图片无效，请重新选择。')
+    if ((!text.trim() && !images.length) || text.length > 32_000) throw new UserError('请输入文字或添加图片，文字最多 32000 个字符。')
+    const input = [
+      ...(text.trim() ? [{ type: 'text', text }] : []),
+      ...images.map(url => ({ type: 'image', url }))
+    ]
+    const params = { threadId: view.thread.id, input }
     if (view.turnId) {
       await this.rpc.call('turn/steer', { ...params, expectedTurnId: view.turnId })
       return
@@ -250,7 +278,13 @@ export class Bridge {
   }
 
   private item(view: View, item: ChatItem, stream = false) {
+    const previous = view.items.get(item.id)
+    // Codex can echo the same image in item/started, item/completed and turn/completed.
+    if (item.images && previous?.images && item.text === previous.text &&
+        item.images.length === previous.images.length &&
+        item.images.every((url, index) => previous.images![index] === url)) return
     view.items.set(item.id, item)
+    if (item.images) view.items = new Map(limitPreviews([...view.items.values()]).map(i => [i.id, i]))
     if (!stream) {
       view.dirty.delete(item.id)
       this.emit({ type: 'item', threadId: view.thread.id, item })

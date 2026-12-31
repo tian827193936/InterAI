@@ -8,8 +8,10 @@ import { extname, join } from 'node:path'
 import { generate } from 'selfsigned'
 import QRCode from 'qrcode'
 import { WebSocketServer, type WebSocket } from 'ws'
+import type { projectAccess } from './projects.ts'
 import { Devices, cookieName, sessionSeconds, trustedSeconds } from './access.ts'
 import { tailStatus, type TailStatus } from './tailscale.ts'
+import { MAX_MESSAGE_BYTES } from './images.ts'
 import { windowsTrustStore, type TrustStore } from './trust.ts'
 
 export function interfaces() {
@@ -39,7 +41,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   let raw = ''
   for await (const chunk of req) {
     raw += chunk
-    if (raw.length > 1024) throw new Error()
+    if (raw.length > (req.url === '/api/projects' ? 128 * 1024 : 1024)) throw new Error()
   }
   const value = JSON.parse(raw)
   if (!value || typeof value !== 'object') throw new Error()
@@ -55,6 +57,8 @@ type Settings = {
   root: string; port: number; lanPort: number
   remotePort?: number; monitorMs?: number
   trustScope?: string; trustStore?: TrustStore
+  projects?: ReturnType<typeof projectAccess>
+  onProjectChange?: () => void
   taskStatus?: (threadId: string, turnId: string) => Promise<string>
   tailStatus?: (force?: boolean) => Promise<TailStatus>
   networks: typeof interfaces
@@ -99,10 +103,11 @@ export async function startGateway(config: Settings) {
   const status = config.tailStatus ?? tailStatus
   const files = assets(config.root)
   const sockets = new Map<WebSocket, { endpoint?: Endpoint; id?: string }>()
-  const wsServer = new WebSocketServer({ noServer: true, maxPayload: 192 * 1024, perMessageDeflate: false })
+  const wsServer = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false })
   let starting = false
   let closed = false
   let monitoring = false
+  let projectEpoch = 0
 
   function persist(endpoint: Endpoint) {
     const { listener, scope } = endpoint
@@ -267,6 +272,10 @@ export async function startGateway(config: Settings) {
           taskNotifications: !!config.taskStatus, trusted: !!device?.trusted, expires: device?.expires
         } : {})
       })
+      if (!endpoint && path === '/api/projects' && config.projects) {
+        try { return json(res, await config.projects.list()) }
+        catch { return json(res, { error: '无法读取 Codex 项目，请检查电脑端服务。' }, 503) }
+      }
       if (!endpoint && path === '/api/manage') {
         const info = await status()
         await reconcile(info)
@@ -280,7 +289,8 @@ export async function startGateway(config: Settings) {
     }
     const input = await body(req)
     if (path === '/api/task') {
-      const authenticated = () => !closed && !!device && !!endpoint?.listener && !endpoint.listener.paused &&
+      const epoch = projectEpoch
+      const authenticated = () => epoch === projectEpoch && !closed && !!device && !!endpoint?.listener && !endpoint.listener.paused &&
         endpoint.devices.lookup(req.headers.cookie)?.id === device.id
       if (!authenticated()) return json(res, {}, 403)
       if (!config.taskStatus) return json(res, {}, 404)
@@ -323,6 +333,21 @@ export async function startGateway(config: Settings) {
         return json(res, { ok: true })
       }
       return json(res, {}, 403)
+    }
+    if (path === '/api/projects' && config.projects) {
+      const previous = config.projects.current()
+      let result
+      try { result = config.projects.save(input.revision, input.ids) }
+      catch (error) {
+        return json(res, { error: error instanceof Error ? error.message : '无法保存共享范围。' }, 409)
+      }
+      if (previous !== config.projects.current()) {
+        // Invalidate old bridges and in-flight task reads before any queued work can resume.
+        projectEpoch++
+        config.onProjectChange?.()
+        for (const ws of sockets.keys()) ws.close(1012)
+      }
+      return json(res, result)
     }
     if (input.mode !== undefined && input.mode !== 'lan' && input.mode !== 'tailscale') return json(res, {}, 400)
     const target = input.mode === 'tailscale' ? remote : lan
@@ -382,7 +407,8 @@ export async function startGateway(config: Settings) {
     })
     server.on('upgrade', (req: IncomingMessage, socket, head: Buffer) => {
       const id = endpoint?.devices.lookup(req.headers.cookie)?.id
-      const valid = () => !closed && !!host() && (!endpoint ||
+      const epoch = projectEpoch
+      const valid = () => epoch === projectEpoch && !closed && !!host() && (!endpoint ||
         (!!id && endpoint.devices.lookup(req.headers.cookie)?.id === id))
       if (!host() || req.headers.host !== host() || req.headers.origin !== origin() ||
           req.url !== '/ws' || !valid() || sockets.size >= 24) return socket.destroy()

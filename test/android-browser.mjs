@@ -12,7 +12,7 @@ const profiles = [
 ]
 
 // Exercise the packaged UI and Android bridge contract without a phone, server or real network.
-async function fixture(t) {
+async function fixture(t, imageInput) {
   const browser = await chromium.launch({ channel: 'chrome' })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true })
@@ -27,14 +27,30 @@ async function fixture(t) {
     }
     return route.fulfill({ path: 'dist' + (url.pathname === '/' ? '/index.html' : url.pathname) })
   })
-  await page.addInitScript(profiles => {
+  await page.addInitScript(({ profiles, imageInput }) => {
     const mock = window.mock = {
       paired: false, fingerprint: profiles[0].fingerprint, offline: false,
       drop: '', actions: [], connections: [], addresses: [],
-      permission: 'disabled', watches: [], notification: '', opened: []
+      permission: 'disabled', watches: [], notification: '', opened: [],
+      picks: [], sent: [], parts: 0
     }
+    const fragments = new Map()
     window.InterAI = {
       defaults: () => JSON.stringify(profiles),
+      pickImages(requestId, remaining) {
+        mock.picks.push({ requestId, remaining })
+      },
+      postChunk(id, index, total, chunk) {
+        const parts = fragments.get(id) || []
+        if (index !== parts.length || chunk.length > 65536) throw new Error('Invalid Android chunk')
+        parts.push(chunk)
+        mock.parts++
+        if (parts.length < total) fragments.set(id, parts)
+        else {
+          fragments.delete(id)
+          window.InterAI.postMessage(parts.join(''))
+        }
+      },
       openTailscale() { mock.launched = true },
       notifications: () => mock.permission,
       setNotifications(enabled) {
@@ -53,7 +69,15 @@ async function fixture(t) {
         const { id, method, socketId, url, fingerprint, code, data } = JSON.parse(raw)
         queueMicrotask(() => {
           const reply = (result, error) => window.__interAIReceive({ id, result, error })
-          const push = event => window.__interAIReceive({ socketId, type: 'message', data: JSON.stringify(event) })
+          const push = event => {
+            const message = { socketId, type: 'message', data: JSON.stringify(event) }
+            const raw = JSON.stringify(message)
+            const total = Math.ceil(raw.length / 65536)
+            if (total === 1) return window.__interAIReceive(message)
+            for (let i = 0; i < total; i++) {
+              window.__interAIChunk(i, total, raw.slice(i * 65536, (i + 1) * 65536))
+            }
+          }
           if (method === 'info') mock.addresses.push(url)
           if (mock.offline) return reply(null, 'NETWORK_ERROR')
           if (method === 'probe') return reply({ fingerprint: mock.fingerprint })
@@ -67,12 +91,13 @@ async function fixture(t) {
           reply({ ok: true })
           if (method === 'open') {
             mock.connections.push(socketId)
-            push({ type: 'ready', host: 'System', projects: [{ name: 'InterAI', id: 'p0' }] })
+            push({ type: 'ready', host: 'System', imageInput, projects: [{ name: 'InterAI', id: 'p0' }] })
           }
           if (method !== 'send') return
           const request = JSON.parse(data)
           const { type } = request.action
           mock.actions.push(type)
+          if (type === 'send') mock.sent.push(request.action)
           if (type === mock.drop) {
             // The bridge accepted the write, but the computer's acknowledgement never arrived.
             mock.drop = ''
@@ -82,9 +107,12 @@ async function fixture(t) {
           if (type === 'create' || type === 'open') {
             const threadId = type === 'create' ? 't' : request.action.threadId
             if (type === 'open') mock.opened.push({ url, threadId })
+            // A lost acknowledgement does not mean the server lost the image.
+            const items = mock.sent.filter(s => s.threadId === threadId && s.images?.length)
+              .map(({ text, images }, i) => ({ id: 'image-' + i, role: 'user', text, images }))
             push({ type: 'snapshot', data: {
               thread: { id: threadId, projectId: 'p0', status: 'idle', title: 'Session ' + threadId, updatedAt: 1 },
-              items: [], turnId: null, approvals: []
+              items, turnId: null, approvals: []
             } })
           }
           if (type === 'send') push({ type: 'state', threadId: request.action.threadId, status: 'active', turnId: 'turn-1' })
@@ -92,7 +120,7 @@ async function fixture(t) {
         })
       }
     }
-  }, profiles)
+  }, { profiles, imageInput })
   const button = name => page.getByRole('button', { name, exact: true })
   const pair = page.getByLabel('配对码')
   const ready = page.getByText('熟悉项目')
@@ -111,6 +139,8 @@ async function fixture(t) {
 test('Android pairing, reconnect, computer selection and certificate verification', async t => {
   const { page, button, pair, ready, draft, state, errors } = await fixture(t)
   const banner = page.locator('.banner')
+  // A 0.5 server does not offer image input, even if the native picker is present.
+  assert.equal(await button('添加图片').count(), 0)
 
   // A dropped list refresh should only show the transient reconnect banner.
   await page.evaluate(() => {
@@ -176,6 +206,70 @@ test('Android pairing, reconnect, computer selection and certificate verificatio
   await pair.fill('11223344')
   await button('连接电脑').click()
   await page.getByRole('alert').waitFor()
+  assert.deepEqual(errors, [])
+})
+
+test('Android native picker, chunked image and text send, and reconnect without replay', async t => {
+  const { page, button, draft, ready, errors } = await fixture(t, true)
+  const choose = button('添加图片')
+  const send = button('发送消息')
+  const remove = button('移除图片 1')
+  await choose.click()
+  await page.evaluate(() => window.__interAIImages(window.mock.picks[0].requestId, [], ''))
+  assert.equal(await send.isDisabled(), true)
+  assert.equal(await remove.count(), 0)
+
+  await choose.click()
+  // A real JPEG large enough to cross the old bridge's single-message limit.
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 800
+    canvas.height = 600
+    const context = canvas.getContext('2d')
+    const pixels = context.createImageData(canvas.width, canvas.height)
+    const colors = new Uint32Array(pixels.data.buffer)
+    let seed = 1
+    for (let i = 0; i < colors.length; i++) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+      colors[i] = 0xff000000 | (seed >>> 8)
+    }
+    context.putImageData(pixels, 0, 0)
+    window.mock.photo = canvas.toDataURL('image/jpeg', 0.9)
+    // A delayed result for the previous request must not finish the current picker.
+    window.__interAIImages(window.mock.picks[0].requestId, [], '已取消')
+    window.__interAIImages(window.mock.picks.at(-1).requestId, [window.mock.photo], '')
+  })
+  await remove.waitFor()
+  assert.equal(await page.evaluate(() => window.mock.photo.length > 400000), true)
+  await choose.click()
+  assert.deepEqual(await page.evaluate(() => window.mock.picks.map(p => p.remaining)), [4, 4, 3])
+  await page.evaluate(() => {
+    window.__interAIImages(window.mock.picks.at(-1).requestId, [], '')
+    window.mock.drop = 'send'
+  })
+  await draft.fill('请分析附图')
+  await send.click()
+  await page.waitForFunction(() => window.mock.opened.length === 1)
+  const received = page.locator('.ia-sent-images img')
+  assert.equal(await received.evaluate(img => img.src === window.mock.photo), true)
+  assert.match(await page.locator('.banner').innerText(), /核对执行结果/)
+  assert.equal(await draft.inputValue(), '请分析附图')
+  await remove.waitFor()
+  const result = await page.evaluate(() => {
+    const { sent, parts, photo } = window.mock
+    return {
+      count: sent.length, text: sent[0].text, threadId: sent[0].threadId,
+      intact: sent[0].images?.length === 1 && sent[0].images[0] === photo,
+      chunked: parts > 1,
+      saved: [localStorage, sessionStorage].some(s => JSON.stringify(s).includes('data:image/'))
+    }
+  })
+  assert.deepEqual(result, { count: 1, text: '请分析附图', threadId: 't', intact: true, chunked: true, saved: false })
+  await button('我的电脑').click()
+  await page.locator('.pc-row:not(.picked) .pc-select').click()
+  await ready.waitFor()
+  assert.equal(await remove.count(), 0)
+  assert.equal(await draft.inputValue(), '')
   assert.deepEqual(errors, [])
 })
 
