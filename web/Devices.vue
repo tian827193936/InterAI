@@ -11,6 +11,7 @@ defineProps<{ projects: Project[] }>()
 defineEmits<{ close: [] }>()
 type Mode = 'lan' | 'tailscale'
 type Endpoint = {
+  paused?: boolean
   ip?: string; url?: string; fingerprint?: string; inviting: boolean; inviteExpires?: number
   devices: { id: string; label: string; expires: number; trusted?: boolean }[]
 }
@@ -124,7 +125,8 @@ onUnmounted(() => { sequence++; clearInterval(tick) })
       </div>
       <div class="modes" role="group" aria-label="连接方式">
         <button :aria-pressed="!remote" :disabled="busy" @click="select('lan')">
-          <Wifi :size="16" />局域网<i v-if="data?.url" aria-hidden="true" title="局域网已开启"></i>
+          <Wifi :size="16" />局域网<i v-if="data?.url" aria-hidden="true" :class="{ paused: data.paused }"
+            :title="data.paused ? '局域网已暂停' : '局域网已开启'"></i>
         </button>
         <button :aria-pressed="remote" :disabled="busy" @click="select('tailscale')">
           <Network :size="16" />外网 · Tailscale
@@ -144,6 +146,7 @@ onUnmounted(() => { sequence++; clearInterval(tick) })
             <a href="https://tailscale.com/download/android" target="_blank" rel="noopener noreferrer">Android 版<ArrowUpRight :size="14" /></a>
           </div>
         </section>
+        <p v-else-if="data.paused" class="description">原局域网地址暂时不可用，恢复后会自动重连。若要改用新地址，请关闭原局域网入口并重新配对，或切换到 Tailscale。</p>
         <p v-else class="description">请将手机和电脑连接到同一个可信 Wi-Fi。</p>
         <div class="scope">
           <FolderClosed :size="16" /><span>{{ projects.map(p => p.name).join('、') || '等待 Codex 连接' }}</span>
@@ -157,7 +160,7 @@ onUnmounted(() => { sequence++; clearInterval(tick) })
           </label>
           <p v-else class="description">未找到局域网 IPv4 地址，请先连接 Wi-Fi。</p>
         </template>
-        <template v-if="!remote || ready">
+        <template v-if="!remote ? !data.paused : ready">
           <div class="invitation" v-if="invite && ttl && !offline">
             <img :src="invite.qr" width="156" alt="手机浏览器扫描此二维码配对">
             <div><b>手机扫码或输入配对码</b>

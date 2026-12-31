@@ -12,7 +12,11 @@ async function add(entry, remote) {
   if (!entry?.url || !entry?.fingerprint || defaults.some(p => p.url === entry.url)) return
   const url = new URL(entry.url)
   if (url.protocol !== 'https:' || !url.port || url.origin !== entry.url ||
-      !isIPv4(url.hostname) || !local.has(url.hostname)) throw Error('Invalid InterAI address')
+      !isIPv4(url.hostname)) throw Error('Invalid InterAI address')
+  if (entry.paused || !local.has(url.hostname)) {
+    console.warn('Skipping unavailable InterAI endpoint:', remote ? 'Tailscale' : 'LAN')
+    return
+  }
   // No application traffic is sent. Compare the public certificate to the local management page.
   const socket = connect({ host: url.hostname, port: Number(url.port), rejectUnauthorized: false })
   socket.setTimeout(4000, () => socket.destroy(new Error('TLS timeout')))

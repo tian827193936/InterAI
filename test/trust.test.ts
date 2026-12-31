@@ -39,10 +39,11 @@ async function fixture(t: TestContext, taskStatus?: (threadId: string, turnId: s
     }
   }
   let state: TailStatus = { state: 'ready', ip: tail }
+  let lanUp = true
   const settings = {
     root, port: 0, lanPort: await freePort(ip), remotePort: await freePort(tail),
     trustScope: 'project-A', trustStore, taskStatus,
-    networks: () => [{ ip, name: 'loopback' }], tailStatus: async () => state,
+    networks: () => lanUp ? [{ ip, name: 'loopback' }] : [], tailStatus: async () => state,
     onConnect() {}
   }
   let app = await startGateway(settings)
@@ -95,8 +96,26 @@ async function fixture(t: TestContext, taskStatus?: (threadId: string, turnId: s
     for await (const chunk of result) data += chunk
     return { status: result.statusCode, body: JSON.parse(data), set: String(result.headers['set-cookie']?.[0]) }
   }
-  return { disk, restart, desktop, phone, pair, network(value: TailStatus) { state = value } }
+  return { disk, restart, desktop, phone, pair,
+    setLan(value: boolean) { lanUp = value }, network(value: TailStatus) { state = value } }
 }
+
+test('局域网地址离线时暂停入口，恢复时保留原证书和配对，不影响外网', async t => {
+  const { desktop, pair, phone, setLan } = await fixture(t)
+  const lan = await pair()
+  const remote = await pair(true)
+  setLan(false)
+  const paused = await desktop('manage')
+  assert.equal(paused.paused, true)
+  assert.equal(paused.devices.length, 1)
+  await assert.rejects(phone(lan.url, 'info', lan.cookie), { code: 'ECONNREFUSED' })
+  assert.equal((await phone(remote.url, 'info', remote.cookie)).body.paired, true)
+  setLan(true)
+  const resumed = await desktop('manage')
+  assert.equal(resumed.paused, false)
+  assert.equal(resumed.fingerprint, lan.fingerprint)
+  assert.equal((await phone(lan.url, 'info', lan.cookie)).body.trusted, true)
+})
 
 test('只有桌面授权的 30 天设备可恢复，凭据只保存摘要且到期不会续期', t => {
   let now = Date.now()

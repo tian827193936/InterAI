@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Activity, ArrowUpRight, Bell, BellOff, ChevronDown, CircleAlert, Clock3, Folder, FolderCog, LoaderCircle, LogOut, Menu, MessageSquare,
-  Monitor, PanelLeftClose, PanelLeftOpen, Plus, QrCode, RefreshCw, Search, SquarePen, X
+  ListChecks, Monitor, PanelLeftClose, PanelLeftOpen, Plus, QrCode, RefreshCw, Search, SquarePen, X
 } from 'lucide-vue-next'
 import Chat from './Chat.vue'
 import Devices from './Devices.vue'
@@ -13,6 +13,7 @@ import { api, useConsole } from './console.ts'
 import Computers from './Computers.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import HealthPanel from './HealthPanel.vue'
+import TaskCenter from './TaskCenter.vue'
 import { android, computer, computers, isTail, network, networkStatus, saveComputer, tailHint, verification, type Pairing } from './android.ts'
 
 const stage = ref<'boot' | 'pair' | 'work' | 'offline' | 'verify'>('boot')
@@ -21,6 +22,8 @@ const drawer = ref(false)
 const collapsed = ref(false)
 const manage = ref(false)
 const health = ref(false)
+const tasksOpen = ref(false)
+const tasksPanel = ref<InstanceType<typeof TaskCenter>>()
 const managingProjects = ref(false)
 const pickingProject = ref(false)
 const choosing = ref(false)
@@ -44,15 +47,19 @@ const folded = computed(() => keyword.value ? hiddenMatches.value : hidden.value
 const waitingToSearch = ref(false)
 const { host, online, projects, threads, paging, loading, busy, loadingHistory, error,
   serverVersion, latest, latency, checkRelease, probeConnection,
+  taskCenter, taskPage, taskError, loadingTasks, refreshTasks, interruptTask,
   searchAll, searching,
   state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
   = useConsole(() => {
     stage.value = 'pair'
-    drawer.value = pickingProject.value = health.value = false
+    drawer.value = pickingProject.value = health.value = tasksOpen.value = false
     query.value = ''
     hidden.value.clear()
   })
 const project = computed(() => projects.value.find(p => p.id === state.value.thread.projectId))
+const waiting = computed(() => state.value.approvals.length ||
+  [...threads.values()].some(rows => rows.some(t => t.status === 'approval')))
+watch(taskCenter, available => { if (!available) tasksOpen.value = false })
 const canCreate = computed(() => online.value && !busy.value && projects.value.length > 0)
 const appVersion = android?.appVersion?.() || ''
 const updateAvailable = computed(() => {
@@ -183,6 +190,7 @@ function back() {
   const preview = document.querySelector<HTMLDialogElement>('dialog.ia-preview[open]')
   if (preview) { preview.close(); return true }
   if (health.value) health.value = false
+  else if (tasksOpen.value) tasksPanel.value?.back()
   else if (choosing.value) picker.value?.back()
   else if (pickingProject.value) pickingProject.value = false
   else if (managingProjects.value) managingProjects.value = false
@@ -222,7 +230,7 @@ function followNotification() {
   if (!pendingLink || busy.value) return
   const { target, threadId } = pendingLink
   pendingLink = undefined
-  drawer.value = choosing.value = pickingProject.value = health.value = false
+  drawer.value = choosing.value = pickingProject.value = health.value = tasksOpen.value = false
   if (computer.value?.url === target.url && online.value) {
     void open(threadId)
     return
@@ -388,6 +396,9 @@ onUnmounted(() => {
           <i class="dot" :class="state.thread.status"></i>{{ status[state.thread.status] }}
         </span>
         <div class="top-actions">
+          <button v-if="taskCenter" class="task-entry" aria-label="任务中心" title="任务中心" @click="tasksOpen = true">
+            <ListChecks :size="19" /><span>任务中心</span><i v-if="waiting" title="有待审批任务"></i>
+          </button>
           <button v-if="android" class="glyph" aria-label="我的电脑" :disabled="busy" @click="choose()"><Monitor /></button>
           <button class="quiet connect" v-if="local" aria-label="管理项目" title="管理项目" @click="managingProjects = true">
             <FolderCog :size="17" /><span class="desktop">管理项目</span>
@@ -418,6 +429,9 @@ onUnmounted(() => {
         <button v-if="local" class="quiet" @click="managingProjects = true"><FolderCog :size="16" />选择共享项目</button>
       </section>
     </main>
+    <TaskCenter v-if="tasksOpen" ref="tasksPanel" :online="online" :busy="busy" :projects="projects"
+      :data="taskPage" :loading="loadingTasks" :error="taskError" @refresh="refreshTasks"
+      @close="tasksOpen = false" @open="open" @stop="interruptTask" />
     <HealthPanel v-if="health" :online="online" :host="host" :server-version="serverVersion"
       :app-version="appVersion" :latest="latest" :latency="latency" :update="updateAvailable"
       @check="checkRelease" @close="health = false" />

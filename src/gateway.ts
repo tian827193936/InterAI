@@ -171,9 +171,13 @@ export async function startGateway(config: Settings) {
     if (closed || monitoring) return
     monitoring = true
     try {
-      if (lan.listener?.paused) {
-        if (!lan.devices.trusted().length) disable(lan)
-        else if (config.networks().some(n => n.ip === lan.listener?.ip)) await resume(lan)
+      if (lan.listener) {
+        const available = config.networks().some(n => n.ip === lan.listener?.ip)
+        if (!lan.listener.paused && !available) disable(lan, true)
+        else if (lan.listener.paused) {
+          if (!lan.devices.list().length) disable(lan)
+          else if (available) await resume(lan)
+        }
       }
       if (!current || current !== remote.listener || closed) return
       if (info.state === 'login' || info.state === 'missing' ||
@@ -189,8 +193,9 @@ export async function startGateway(config: Settings) {
     } finally { monitoring = false }
   }
   const monitor = setInterval(() => {
-    if ((remote.listener || lan.listener?.paused) && !monitoring) {
-      void status(true).then(reconcile).catch(() => console.warn('暂时无法同步手机入口状态。'))
+    if ((remote.listener || lan.listener) && !monitoring) {
+      const check = remote.listener ? status(true) : Promise.resolve<TailStatus>({ state: 'offline' })
+      void check.then(reconcile).catch(() => console.warn('暂时无法同步手机入口状态。'))
     }
   }, config.monitorMs ?? 5000)
   monitor.unref()

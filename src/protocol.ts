@@ -21,6 +21,7 @@ export type Snapshot = {
   cursor?: string | null; model?: string
 }
 export type Action =
+  | { type: 'tasks' }
   | { type: 'ping' }
   | { type: 'release' }
   | { type: 'list'; projectId: string; cursor?: string }
@@ -39,6 +40,7 @@ export type Update =
   | { type: 'approvals'; threadId: string; approvals: Approval[] }
   | { type: 'error'; message: string }
 export type Request = { id: number; action: Action }
-export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean; serverVersion?: string }
+export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean; serverVersion?: string; taskCenter?: boolean }
+  | { type: 'tasks'; data: TaskPage }
   | { type: 'release'; version: string | null }
   | { type: 'ack'; id: number; error?: string }

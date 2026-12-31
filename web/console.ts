@@ -1,5 +1,5 @@
 import { computed, onUnmounted, reactive, ref } from 'vue'
-import type { Action, Project, Push, Snapshot, Thread } from '../src/protocol.ts'
+import type { Action, Project, Push, Snapshot, Task, TaskPage, Thread } from '../src/protocol.ts'
 import { limitPreviews } from '../src/images.ts'
 import { android, androidApi, AndroidSocket, computer } from './android.ts'
 
@@ -25,6 +25,10 @@ export function useConsole(expired: () => void) {
   const serverVersion = ref('')
   const latency = ref<number>()
   const latest = ref<string | null>()
+  const taskCenter = ref(false)
+  const taskPage = ref<TaskPage>()
+  const taskError = ref('')
+  const loadingTasks = ref(false)
   let heartbeat: number | undefined
   let probing = false
   const busy = ref(false)
@@ -69,7 +73,7 @@ export function useConsole(expired: () => void) {
       const ws = socket
       if (!ws || ws.readyState !== WebSocket.OPEN || !online.value) return reject(new Error('连接中断，请稍后重试。'))
       const id = ++sequence
-      const probe = action.type === 'ping' || action.type === 'release'
+      const probe = action.type === 'ping' || action.type === 'release' || action.type === 'tasks'
       const readOnly = probe || action.type === 'list' || action.type === 'history' || action.type === 'open'
       const timer = window.setTimeout(() => {
         if (probe) {
@@ -176,6 +180,31 @@ export function useConsole(expired: () => void) {
   function open(threadId: string) {
     return act(() => request({ type: 'open', threadId }))
   }
+  async function refreshTasks() {
+    if (!taskCenter.value || !online.value || loadingTasks.value || document.visibilityState !== 'visible') return
+    const current = generation
+    loadingTasks.value = true
+    try {
+      await request({ type: 'tasks' }, 20_000)
+    } catch (err) {
+      if (generation === current) taskError.value = err instanceof Error ? err.message : '任务同步失败。'
+    } finally {
+      if (generation === current) loadingTasks.value = false
+    }
+  }
+  function interruptTask(task: Task) {
+    return act(async () => {
+      if (task.status !== 'running' || !task.turnId) return
+      const current = generation
+      await request({ type: 'open', threadId: task.threadId })
+      const { thread, turnId } = state.value
+      if (generation !== current || !online.value || thread.id !== task.threadId ||
+          thread.projectId !== task.projectId || turnId !== task.turnId || thread.status !== 'active') {
+        throw new Error('任务已结束或轮次已改变，未执行中断。')
+      }
+      await request({ type: 'stop', threadId: thread.id, turnId })
+    })
+  }
   function fresh(projectId: string) {
     if (!busy.value) {
       error.value = ''
@@ -237,9 +266,14 @@ export function useConsole(expired: () => void) {
     switch (e.type) {
       case 'ack': return pending.get(e.id)?.(e.error)
       case 'release': latest.value = e.version; return
+      case 'tasks':
+        taskPage.value = e.data
+        taskError.value = ''
+        return
       case 'error': error.value = e.message; return
       case 'ready': {
         online.value = true
+        taskCenter.value = e.taskCenter === true
         serverVersion.value = e.serverVersion || ''
         if (serverVersion.value) {
           void probeConnection()
@@ -315,6 +349,9 @@ export function useConsole(expired: () => void) {
 
   function disconnect() {
     generation++
+    taskPage.value = undefined
+    loadingTasks.value = false
+    taskError.value = ''
     clearInterval(heartbeat)
     probing = false
     latency.value = undefined
@@ -364,6 +401,7 @@ export function useConsole(expired: () => void) {
     host.value = ''
     serverVersion.value = ''
     latest.value = undefined
+    taskCenter.value = false
     projects.value = []
     state.value = empty()
     error.value = ''
@@ -371,6 +409,7 @@ export function useConsole(expired: () => void) {
   }
   onUnmounted(disconnect)
   return { host, online, serverVersion, latency, latest, checkRelease, probeConnection,
+    taskCenter, taskPage, taskError, loadingTasks, refreshTasks, interruptTask,
     projects, threads, paging, loading, searching, searchAll, busy, loadingHistory, error,
     state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
 }

@@ -7,6 +7,7 @@ import type { Project, Push } from './protocol.ts'
 import { MAX_MESSAGE_BYTES } from './images.ts'
 import { latestRelease } from './releases.ts'
 import { version } from './version.ts'
+import { listTasks } from './tasks.ts'
 
 export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: string })[], valid: () => boolean) {
   const push = (message: Push) => {
@@ -46,6 +47,7 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
   let count = 0
   let queuedBytes = 0
   let checking = false
+  let listingTasks = false
   ws.on('message', (raw, binary) => {
     if (binary || count >= 32 || !Buffer.isBuffer(raw) || queuedBytes + raw.length > 2 * MAX_MESSAGE_BYTES) return ws.close(1008)
     const size = raw.length
@@ -55,6 +57,19 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
     if (!valid()) return ws.close(4001)
     // Probes measure the connection, independent of long history or model requests.
     if (action.type === 'ping') return push({ type: 'ack', id })
+    if (action.type === 'tasks') {
+      // A slow project must not block the foreground conversation or an approval.
+      if (listingTasks) return push({ type: 'ack', id, error: '正在同步任务，请稍后再试。' })
+      listingTasks = true
+      void listTasks(client.rpc, projects).then(data => {
+        if (!valid() || ws.readyState !== ws.OPEN) return
+        push({ type: 'tasks', data })
+        push({ type: 'ack', id })
+      }).catch(() => {
+        if (valid()) push({ type: 'ack', id, error: '暂时无法同步任务，请刷新重试。' })
+      }).finally(() => { listingTasks = false })
+      return
+    }
     if (action.type === 'release') {
       if (checking) return push({ type: 'ack', id })
       checking = true
@@ -82,5 +97,6 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
       }
     })
   })
-  push({ type: 'ready', serverVersion: version, imageInput: true, host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
+  push({ type: 'ready', taskCenter: true, serverVersion: version, imageInput: true,
+    host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
 }

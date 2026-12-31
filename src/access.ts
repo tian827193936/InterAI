@@ -94,6 +94,7 @@ export function parseRequest(raw: string): Request | undefined {
   let action: Action | undefined
   switch (type) {
     case 'ping':
+    case 'tasks':
     case 'release':
       action = { type }
       break
