@@ -1,12 +1,24 @@
 [CmdletBinding()]
-param([string]$BuildDirectory)
+param([string]$BuildDirectory, [switch]$RequireSigned)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+function Assert-InterAIPublisher([string]$Path, [string]$Expected) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+        ($Expected -and $sig.SignerCertificate.Thumbprint -ne $Expected)) {
+        throw "Missing or invalid publisher signature or timestamp: $Path"
+    }
+    return $sig.SignerCertificate.Thumbprint
+}
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     $version = (Get-Content -Raw -LiteralPath 'package.json' -Encoding UTF8 | ConvertFrom-Json).version
     $file = Get-Item -LiteralPath "release\InterAI-$version-Setup.exe"
+    $publisher = $null
+    if ($RequireSigned -or (Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+        $publisher = Assert-InterAIPublisher $file.FullName ''
+    }
     if (!(Get-Content -LiteralPath ($file.FullName + '.sha256')).StartsWith(
         (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() + '  ')) { throw 'Setup digest differs' }
     if (!$BuildDirectory) {
@@ -24,6 +36,7 @@ try {
     if ((Get-FileHash -LiteralPath $msi).Hash -ne (Get-FileHash -LiteralPath "$work\InterAI.msi").Hash) {
         throw 'Embedded MSI differs from the build. Select the matching -BuildDirectory.'
     }
+    if ($publisher) { $null = Assert-InterAIPublisher $msi $publisher }
 
     # Inspect the MSI and its cabinet without registering a product, creating
     # shortcuts or writing any sign-in settings on the test computer.
@@ -60,6 +73,7 @@ try {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
         [IO.File]::Copy($source, $target)
     }
+    if ($publisher) { $null = Assert-InterAIPublisher "$runtime\InterAI.exe" $publisher }
     Write-Host "Verified $($files.Count) embedded files. Login startup is opt-in."
 
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

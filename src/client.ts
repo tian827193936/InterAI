@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path'
 import { Duplex } from 'node:stream'
 import WebSocket from 'ws'
 import { version } from './version.ts'
+import { daemonCommand } from './codex-cli.ts'
 
 export type Daemon = {
   status: string
@@ -14,12 +15,10 @@ export type Daemon = {
 }
 
 export function runningDaemon(): Daemon {
-  const windows = process.platform === 'win32'
-  const args = ['app-server', 'daemon', 'version']
+  const { file, args, cwd } = daemonCommand('version')
   const info: Daemon = JSON.parse(execFileSync(
-    windows ? 'cmd.exe' : 'codex',
-    windows ? ['/d', '/c', 'codex.cmd', ...args] : args,
-    { encoding: 'utf8', windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }
+    file, args,
+    { cwd, encoding: 'utf8', windowsHide: true, timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }
   ))
   if (info.status !== 'running' || !info.managedCodexPath || !isAbsolute(info.managedCodexPath)) {
     throw new Error('没有找到运行中的 Codex App Server。请先检查 codex app-server daemon version。')

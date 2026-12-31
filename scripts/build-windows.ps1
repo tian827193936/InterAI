@@ -1,11 +1,32 @@
 [CmdletBinding()]
-param([switch]$Offline)
+param(
+    [switch]$Offline,
+    [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,
+    [ValidateSet('CurrentUser','LocalMachine')][string]$SigningStore = 'CurrentUser',
+    [uri]$TimestampUrl
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 function Assert-InterAIBuildStep([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit code $LASTEXITCODE)" }
+}
+
+function Set-InterAIPublisherSignature([string]$Path) {
+    if (!$SigningThumbprint) { return }
+    $storeArgs = @('/s', 'My')
+    if ($SigningStore -eq 'LocalMachine') { $storeArgs += '/sm' }
+    # /sha1 identifies the installed certificate. File and timestamp digests use SHA-256.
+    & $signTool sign @storeArgs /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampUrl.AbsoluteUri /td SHA256 $Path
+    Assert-InterAIBuildStep 'Authenticode signing'
+    & $signTool verify /pa /all /tw $Path
+    Assert-InterAIBuildStep 'Authenticode verification'
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+        throw "Unexpected publisher or missing trusted timestamp on $Path"
+    }
 }
 
 function Get-InterAIWiX([string]$Cache, [string]$Work) {
@@ -35,6 +56,29 @@ function Get-InterAIWiX([string]$Cache, [string]$Work) {
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     $root = (Get-Location).Path
+    if ($SigningThumbprint) {
+        if ($Offline) { throw 'Timestamping requires an online build. Omit -Offline for signed builds.' }
+        if (!$TimestampUrl -or !$TimestampUrl.IsAbsoluteUri -or $TimestampUrl.Scheme -notin 'http','https') {
+            throw 'Specify the RFC 3161 timestamp URL provided by the certificate issuer.'
+        }
+        $cert = Get-ChildItem -Path "Cert:\$SigningStore\My" -CodeSigningCert | Where-Object {
+            $_.Thumbprint -eq $SigningThumbprint -and $_.HasPrivateKey -and
+            $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date)
+        }
+        if (!$cert) { throw 'No matching valid Windows code-signing certificate with a private key.' }
+        $signTool = Get-Command signtool.exe -CommandType Application -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty Source
+        if (!$signTool) {
+            $kits = [Environment]::GetFolderPath('ProgramFilesX86')
+            $signTool = Get-ChildItem -Path "$kits\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (!$signTool) { throw 'Install the Windows SDK signing tools.' }
+    } elseif ($TimestampUrl -or $PSBoundParameters.ContainsKey('SigningStore')) {
+        throw 'Specify -SigningThumbprint to select the publisher certificate.'
+    } else {
+        Write-Warning 'Unsigned development build. Windows Smart App Control may block the executable.'
+    }
     $version = (Get-Content -LiteralPath 'package.json' -Raw -Encoding UTF8 | ConvertFrom-Json).version
     if ($version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or
         [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
@@ -84,6 +128,7 @@ namespace InterAI.Desktop {
         "/win32icon:$icon", '/reference:System.dll,System.Core.dll,System.Web.Extensions.dll,System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll')
     & $csc @flags "/out:$app\InterAI.exe" @sources
     Assert-InterAIBuildStep 'Desktop compilation'
+    Set-InterAIPublisherSignature "$app\InterAI.exe"
 
     $msi = Join-Path $work 'InterAI.msi'
     & node.exe scripts/windows-files.mjs $app "$work\Files.wxs"
@@ -95,11 +140,13 @@ namespace InterAI.Desktop {
     # This package is per-user only (ICE91) and deliberately upgrades same-version builds (ICE61).
     & "$wix\light.exe" -nologo -spdb -sice:ICE91 -sice:ICE61 -out $msi "$work\Package.wixobj" "$work\Files.wixobj"
     Assert-InterAIBuildStep 'WiX MSI linking'
+    Set-InterAIPublisherSignature $msi
 
     $name = "InterAI-$version-Setup.exe"
     $setup = Join-Path $work $name
     & $csc @flags '/define:SETUP' "/resource:$msi,InterAI.msi" "/out:$setup" @sources
     Assert-InterAIBuildStep 'Setup compilation'
+    Set-InterAIPublisherSignature $setup
     New-Item -ItemType Directory -Path 'release' -Force | Out-Null
     $output = Join-Path $root "release\$name"
     Copy-Item -LiteralPath $setup -Destination $output -Force

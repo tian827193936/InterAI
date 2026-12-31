@@ -1,4 +1,4 @@
-# InterAI 0.8.0
+# InterAI 0.8.1
 
 在 Android 应用或手机浏览器中查看和控制电脑上的 Codex 会话。应用会记住电脑地址，点开桌面上的 InterAI 即可连接。原有网页入口仍可使用。连接同一 Wi-Fi 时可以直接使用局域网。外出时可以通过 Tailscale 私有网络访问，电脑无需公网 IP，也不用在路由器上做端口映射。
 
@@ -94,8 +94,8 @@ Android 前台服务会定期通过已配对的 HTTPS 入口查询指定会话�
 
 适用于 Windows 10/11 和 .NET Framework 4.8 或更新版本。图形安装包内含工作台、网页和服务依赖，运行时需要 Node.js 24+ 和 Codex CLI。无需 Git、WSL 或 Android SDK。每台电脑使用各自的 Codex 项目和历史，不会复制其他电脑的登录信息或配对记录。
 
-1. 将 `InterAI-0.8.0-Setup.exe` 复制到新电脑，用平时运行 Codex 的 Windows 账户打开。本地开发包没有 Windows 代码签名，请核对来源及配套的 SHA-256 文件。
-2. 查看环境检测结果。缺少 [Node.js](https://nodejs.org/) 时先安装 24 LTS 或更新版本。缺少 Codex CLI 时在新打开的 PowerShell 运行 `npm.cmd install -g @openai/codex`，再运行 `codex.cmd login`。已配置的电脑可以沿用原来的 CLI 环境。「重新检测」会刷新状态。能检测到命令行工具不代表模型已登录或有可用额度。
+1. 将 `InterAI-0.8.1-Setup.exe` 复制到新电脑，用平时运行 Codex 的 Windows 账户打开。本地开发包没有 Windows 代码签名，请核对来源及配套的 SHA-256 文件。已安装 0.8.0 桌面版时，先从托盘退出，再运行新版安装程序。手机可继续使用 0.8.0。
+2. 查看环境检测结果。缺少 [Node.js](https://nodejs.org/) 时先安装 24 LTS 或更新版本。支持原生 `codex.exe` 和 npm 的 `codex.cmd`，任一种已配置好即可。安装程序会检查 PATH、`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` 等常用目录。完全没有安装 CLI 时，可在 PowerShell 运行 `npm.cmd install -g @openai/codex`，再运行 `codex.cmd login`。「重新检测」会刷新状态。能检测到 CLI 不代表模型已登录或有可用额度。
 3. 如果想用移动数据远程访问，让新电脑和手机加入同一 Tailscale 网络。局域网内使用时可跳过。安装程序只提供环境检查、下载链接和配置说明，不会替你安装或登录这些外部软件。
 4. 点「安装 InterAI」。程序安装在 `%LOCALAPPDATA%\Programs\InterAI`。可选「登录 Windows 时启动」，首次安装默认关闭。完成后点「打开工作台」→「管理项目」，选择新电脑要共享的项目。默认目录是程序安装目录，建议取消勾选，仅选自己的工作目录。缺少的目录可以先用本机 Codex 在该目录创建一条会话。
 5. 点「连接手机」选择访问方式，按上方说明配对。手机已有应用时，用「我的电脑 → 添加电脑」保存新地址，保留原电脑的条目。每台电脑单独配对，任务中心只显示当前电脑的任务。
@@ -111,17 +111,17 @@ Android 前台服务会定期通过已配对的 HTTPS 入口查询指定会话�
 
 ## 从源码启动 Windows 工作台
 
-使用 Node.js 24 或更高版本。需要安装 Codex CLI，配置可用的模型，并保证本机 App Server 正在运行。开发时验证的 CLI 为 0.179.0，服务为 0.180.0。
+使用 Node.js 24 或更高版本。需要安装 Codex CLI，配置可用的模型，并保证本机 App Server 正在运行。已验证原生 CLI 0.180.0 及 npm CLI 0.179.0。以下示例使用原生版，npm 用户可将 `codex.exe` 换成 `codex.cmd`。
 
 ```powershell
 git clone https://github.com/tian827193936/InterAI.git
 Set-Location InterAI
 npm.cmd ci
-codex.cmd app-server daemon version
+codex.exe app-server daemon version
 npm.cmd start
 ```
 
-已有项目可直接在项目根目录执行 `npm.cmd start`。如果 Codex 报告后台服务未运行，可先执行 `codex.cmd app-server daemon start`。启动时会自动构建网页。保持电脑唤醒、联网并保留启动终端。
+已有项目可直接在项目根目录执行 `npm.cmd start`。如果 Codex 报告后台服务未运行，可先执行 `codex.exe app-server daemon start`。启动时会自动构建网页。保持电脑唤醒、联网并保留启动终端。
 
 首次启动默认共享当前项目。推荐通过电脑工作台的「管理项目」调整范围。已保存的目录列表位于 `%LOCALAPPDATA%\InterAI\projects`，按启动时的项目目录集合与管理端口分别保存。也可用以下命令指定不同的初始目录，这会使用一套独立的配对记录。
 
@@ -167,6 +167,26 @@ npm.cmd ci
 构建脚本使用系统 C# 编译器和 WiX 3.14.1。首次运行会下载 WiX 压缩包并核对 SHA-256。缓存齐全时可加 `-Offline`。安装程序与校验文件位于 `release`。脚本将运行文件和锁定的生产依赖打入按用户安装的 MSI，再嵌入图形安装程序。
 
 验证脚本要求有可用的 Codex CLI 且 4327 端口空闲。它解出并核对安装包内的文件，生成界面预览，用独立端口检查启动、重复启动保护和退出。测试不会执行 MSI 安装、卸载或启用登录自启。构建和测试的中间文件在 `.scratch` 中。
+
+### Windows 发布者签名
+
+默认本地构建未签名，Windows 智能应用控制可能阻止安装后的主程序。签名在构建电脑上完成，使用端无需获取发布者的私钥。可用 PowerShell 查看当前用户和本机的个人证书库。
+
+```powershell
+Get-ChildItem -Path Cert:\CurrentUser\My,Cert:\LocalMachine\My -CodeSigningCert |
+    Select-Object Subject,Issuer,NotAfter,HasPrivateKey,@{Name='ChainOK';Expression={$_.Verify()}}
+```
+
+请选用受信任提供商签发的代码签名证书，确认未过期、能访问私钥且信任链有效。本机验证通过不保证其他电脑或智能应用控制认可发布者。参阅[微软的智能应用控制签名说明](https://learn.microsoft.com/windows/apps/develop/smart-app-control/code-signing-for-smart-app-control)。
+
+安装 Windows SDK 中的 SignTool 后，使用证书指纹和签发机构提供的 RFC 3161 时间戳服务地址构建。默认证书库为当前用户，使用本地计算机证书库时加 `-SigningStore LocalMachine`。
+
+```powershell
+.\scripts\build-windows.ps1 -SigningThumbprint $thumbprint -TimestampUrl $timestampUrl
+.\scripts\test-windows.ps1 -RequireSigned
+```
+
+构建时先签 `InterAI.exe`，再签 MSI，最后签安装程序。验证脚本会检查三者的发布者和时间戳。请勿将私钥或证书密码添加到项目。
 
 ## 在 Windows 上构建 Android 应用
 

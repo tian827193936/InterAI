@@ -31,6 +31,12 @@ class DesktopTests
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var env = EnvironmentCheck.Run(4327);
+            string expected = Environment.GetEnvironmentVariable("INTERAI_TEST_CODEX");
+            if (!string.IsNullOrEmpty(expected))
+                Assert(env.CodexOk && string.Equals(Path.GetFullPath(env.CodexPath), Path.GetFullPath(expected),
+                       StringComparison.OrdinalIgnoreCase),
+                       "Desktop selected the wrong Codex CLI");
+            if (env.CodexOk) Console.WriteLine("Desktop CLI: " + Path.GetFileName(env.CodexPath));
             if (args.Length > 0 && args[0] == "preview") {
                 Capture("install.png", true, env);
                 Capture("client.png", false, env);

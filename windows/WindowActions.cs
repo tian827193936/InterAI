@@ -16,9 +16,11 @@ namespace InterAI.Desktop
 
         void CodexHelp()
         {
-            MessageBox.Show(this, "在 PowerShell 中运行以下命令安装并登录 Codex。已配置的电脑可以跳过对应步骤。\n\n" +
+            MessageBox.Show(this, "InterAI 支持 Windows 原生版 codex.exe 和 npm 版 codex.cmd，任选其一。\n\n" +
+                "已安装原生版时，在 codex.exe 所在目录打开 PowerShell，运行 .\\codex.exe --version 检查版本。需要登录时运行 .\\codex.exe login。\n\n" +
+                "如需安装 npm 版，在 PowerShell 中运行以下命令。\n" +
                 "npm.cmd install -g @openai/codex\ncodex.cmd login\n\n" +
-                "完成后点击「重新检测」。如果只安装了 Codex 桌面应用，请确认命令行中可用 codex.cmd。",
+                "已登录的电脑可沿用原配置。完成后点击「重新检测」。",
                 "配置 Codex CLI", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

@@ -15,10 +15,11 @@ namespace InterAI.Desktop
     internal sealed class EnvironmentCheck
     {
         public string NodePath = "";
+        public string CodexPath = "";
         public string SearchPath = "";
         public bool NodeOk, CodexOk, TailOk, PortFree, InterAIOnline;
         public string NodeDetail = "未找到 node.exe";
-        public string CodexDetail = "未找到 codex.cmd";
+        public string CodexDetail = "未找到 Codex CLI";
         public string TailDetail = "未安装 · 可选";
         public string PortDetail = "端口不可用";
 
@@ -27,13 +28,13 @@ namespace InterAI.Desktop
             var result = new EnvironmentCheck();
             var folders = SearchFolders();
             result.SearchPath = string.Join(";", folders);
-            string codex = Find(folders, "codex.cmd");
             result.CheckNode(folders);
-            // Use the same binaries for the checks and the launched server.
-            if (codex.Length != 0) Prefer(folders, Path.GetDirectoryName(codex));
+            // Probe the CLI in the original PATH order. npm shims also need the selected Node.
+            if (result.NodeOk) result.SearchPath = Path.GetDirectoryName(result.NodePath) + ";" + result.SearchPath;
+            result.CheckCodex(folders);
+            if (result.CodexOk) Prefer(folders, Path.GetDirectoryName(result.CodexPath));
             if (result.NodePath.Length != 0) Prefer(folders, Path.GetDirectoryName(result.NodePath));
             result.SearchPath = string.Join(";", folders);
-            result.CheckCodex(codex);
             result.CheckTail(Find(folders, "tailscale.exe"));
             result.CheckPort(port);
             return result;
@@ -50,8 +51,8 @@ namespace InterAI.Desktop
             var result = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // An installer can update the registry after this process inherited its PATH.
-            foreach (EnvironmentVariableTarget scope in new[] { EnvironmentVariableTarget.Machine,
-                EnvironmentVariableTarget.User, EnvironmentVariableTarget.Process })
+            foreach (EnvironmentVariableTarget scope in new[] { EnvironmentVariableTarget.Process,
+                EnvironmentVariableTarget.Machine, EnvironmentVariableTarget.User })
             {
                 try
                 {
@@ -64,9 +65,24 @@ namespace InterAI.Desktop
                 }
                 catch (System.Security.SecurityException) { }
             }
-            foreach (string root in new[] { Environment.GetEnvironmentVariable("ProgramW6432"),
+            var programFiles = new[] { Environment.GetEnvironmentVariable("ProgramW6432"),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) };
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (local.Length != 0)
+            {
+                string native = Path.Combine(local, @"Programs\OpenAI\Codex\bin");
+                if (seen.Add(native)) result.Add(native);
+            }
+            foreach (string root in programFiles)
+            {
+                if (string.IsNullOrEmpty(root)) continue;
+                string native = Path.Combine(root, @"OpenAI\Codex\bin");
+                if (seen.Add(native)) result.Add(native);
+            }
+            string npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
+            if (seen.Add(npm)) result.Add(npm);
+            foreach (string root in programFiles)
             {
                 if (string.IsNullOrEmpty(root)) continue;
                 foreach (string package in new[] { "nodejs", "Tailscale" })
@@ -75,8 +91,6 @@ namespace InterAI.Desktop
                     if (seen.Add(folder)) result.Add(folder);
                 }
             }
-            string npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
-            if (seen.Add(npm)) result.Add(npm);
             return result;
         }
 
@@ -158,23 +172,44 @@ namespace InterAI.Desktop
             }
         }
 
-        private void CheckCodex(string file)
+        private string ReadCodex(string file, string args, int timeout)
         {
-            if (file.Length == 0) return;
-            CodexDetail = "已安装 · 无法检测";
-            string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-            string folder = Path.GetDirectoryName(file);
-            var data = Json(ReadCommand(cmd, "/d /c codex.cmd app-server daemon version", 5000, folder));
-            object status;
-            if (data != null && data.TryGetValue("status", out status) && status is string)
+            if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return ReadCommand(file, args, timeout);
+            // Keep installation paths out of cmd.exe command text, including paths with spaces.
+            return ReadCommand(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                @"/d /c .\codex.cmd " + args, timeout, Path.GetDirectoryName(file));
+        }
+
+        private void CheckCodex(List<string> folders)
+        {
+            var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string fallback = "";
+            foreach (string folder in folders)
             {
-                CodexOk = true;
-                CodexDetail = (string)status == "running" ? "已安装 · 服务运行中" : "已安装 · 服务未启动";
-                return;
+                foreach (string name in new[] { "codex.exe", "codex.cmd" })
+                {
+                    string file = LocalFile(folder, name);
+                    if (file.Length == 0 || !tried.Add(file)) continue;
+                    var data = Json(ReadCodex(file, "app-server daemon version", 5000));
+                    object status;
+                    if (data != null && data.TryGetValue("status", out status) && !string.IsNullOrWhiteSpace(status as string))
+                    {
+                        CodexPath = file;
+                        CodexOk = true;
+                        CodexDetail = (name == "codex.exe" ? "EXE" : "CMD") +
+                            ((string)status == "running" ? " · 服务运行中" : " · 服务未启动");
+                        return;
+                    }
+                    // Prefer a working daemon command, but retain a version-only CLI for first launch.
+                    if (fallback.Length == 0 && Regex.IsMatch(ReadCodex(file, "--version", 2500),
+                        @"^codex(?:-cli)?\s+[0-9]+\.[0-9]+\.[0-9]+(?:[-+\s]|$)")) fallback = file;
+                }
             }
-            string version = ReadCommand(cmd, "/d /c codex.cmd --version", 2500, folder);
-            CodexOk = Regex.IsMatch(version, @"^codex(?:-cli)?\s+[0-9]+\.[0-9]+\.[0-9]+");
-            if (CodexOk) CodexDetail = "已安装 · 状态未知";
+            CodexPath = fallback;
+            CodexOk = fallback.Length != 0;
+            if (CodexOk) CodexDetail = (fallback.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ?
+                "EXE" : "CMD") + " · 状态未知";
+            else if (tried.Count > 0) CodexDetail = "Codex CLI 不可用";
         }
 
         private void CheckTail(string file)

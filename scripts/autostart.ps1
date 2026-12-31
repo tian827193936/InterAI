@@ -34,7 +34,11 @@ if ($Action -eq 'Disable') {
 
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 if ((& $node --version) -notmatch '^v([0-9]+)\.' -or [int]$Matches[1] -lt 24) { throw 'Node 24+ required.' }
-$null = Get-Command codex.cmd -CommandType Application
+Push-Location -LiteralPath $root
+try {
+    & $node --input-type=module -e "import {windowsCodex} from './src/codex-cli.ts'; if (!windowsCodex(process.env)) process.exit(1)"
+    if ($LASTEXITCODE) { throw 'Codex CLI (codex.exe or codex.cmd) was not found.' }
+} finally { Pop-Location }
 foreach ($file in 'dist/index.html','node_modules/ws/package.json','scripts/supervisor.ts','scripts/start-hidden.vbs') {
     if (-not (Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) {
         throw 'Run npm.cmd ci and npm.cmd run build first.'

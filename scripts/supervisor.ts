@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { daemonCommand } from '../src/codex-cli.ts'
 
 type Report = (event: string) => void
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -122,17 +123,17 @@ export async function supervise({ lock, port, desktop, startDaemon, run, log, wa
 // daemon health check. These fixed arguments never include project paths.
 const exec = promisify(execFile)
 async function ensureDaemon(signal?: AbortSignal) {
-  const windows = process.platform === 'win32'
-  const command = windows ? 'cmd.exe' : 'codex'
-  const args = [...(windows ? ['/d', '/c', 'codex.cmd'] : []), 'app-server', 'daemon']
-  const options = { cwd: root, windowsHide: true, signal }
+  function call(action: 'version' | 'start', timeout: number) {
+    const { file, args, cwd } = daemonCommand(action)
+    return exec(file, args, { cwd: cwd ?? root, windowsHide: true, signal, timeout })
+  }
   try {
-    const { stdout } = await exec(command, [...args, 'version'], { ...options, timeout: 10_000 })
+    const { stdout } = await call('version', 10_000)
     if (JSON.parse(stdout).status === 'running') return true
   } catch { /* Start the official daemon only when it is unavailable. */ }
   signal?.throwIfAborted()
   try {
-    await exec(command, [...args, 'start'], { ...options, timeout: 20_000 })
+    await call('start', 20_000)
     return true
   } catch { return false }
 }

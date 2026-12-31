@@ -30,6 +30,7 @@ namespace InterAI.Desktop
                 CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             };
             info.EnvironmentVariables["PATH"] = env.SearchPath;
+            info.EnvironmentVariables["INTERAI_CODEX_CLI"] = env.CodexPath;
             supervisor = Process.Start(info);
             return true;
         }
