@@ -65,6 +65,9 @@ nav { overflow: auto; min-height: 0; scrollbar-width: thin; flex: 1; margin: 0 -
 button.nav-note { color: var(--blue) }
 .host { border-top: 1px solid var(--line); padding: 17px 0 max(17px,env(safe-area-inset-bottom)); gap: 12px }
 .host>div { flex: 1; min-width: 0 }
+.health-button { position: relative; flex: none; gap: 5px; min-height: 34px; padding: 0 6px; border-radius: 9px; color: var(--blue); font-size: 12px; font-variant-numeric: tabular-nums; background: #eaf0ff }
+.health-button i { width: 8px; height: 8px; border-radius: 50%; background: #ff8a34; position: absolute; right: 1px; top: 1px }
+@media(max-width: 370px) { .host { gap: 6px } .health-button svg { display: none } }
 .choose-host { flex: 1; min-width: 0; text-align: left; gap: 12px }
 .choose-host .monitor { margin: 0 2px }
 .choose-host>svg { margin-left: auto; color: var(--muted) }

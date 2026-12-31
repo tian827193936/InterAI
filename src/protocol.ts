@@ -1,4 +1,10 @@
 export type Project = { id: string; name: string }
+export type TaskStatus = 'running' | 'approval' | 'completed' | 'failed' | 'interrupted'
+export type Task = {
+  threadId: string; projectId: string; title: string; status: TaskStatus
+  turnId: string | null; updatedAt: number; startedAt?: number; completedAt?: number
+}
+export type TaskPage = { tasks: Task[]; counts: Record<TaskStatus, number>; partial: boolean }
 export type Thread = {
   id: string; projectId: string; title: string; updatedAt: number // Unix seconds
   status: 'idle' | 'active' | 'approval' | 'error'
@@ -15,6 +21,8 @@ export type Snapshot = {
   cursor?: string | null; model?: string
 }
 export type Action =
+  | { type: 'ping' }
+  | { type: 'release' }
   | { type: 'list'; projectId: string; cursor?: string }
   | { type: 'open'; threadId: string }
   | { type: 'create'; projectId: string }
@@ -31,5 +39,6 @@ export type Update =
   | { type: 'approvals'; threadId: string; approvals: Approval[] }
   | { type: 'error'; message: string }
 export type Request = { id: number; action: Action }
-export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean }
+export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean; serverVersion?: string }
+  | { type: 'release'; version: string | null }
   | { type: 'ack'; id: number; error?: string }

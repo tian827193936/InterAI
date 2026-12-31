@@ -3,6 +3,8 @@ package io.interai.mobile;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -24,6 +26,7 @@ public final class PhoneBridge {
     private final Activity activity;
     private final WebView web;
     private final ImagePicker images;
+    private final NetworkMonitor network;
     private final BridgeChunks chunks = new BridgeChunks();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AtomicReference<String> notification = new AtomicReference<>("");
@@ -37,6 +40,34 @@ public final class PhoneBridge {
         this.activity = activity;
         this.web = web;
         images = new ImagePicker(activity, web);
+        network = new NetworkMonitor(activity, () -> {
+            if (!disposed) web.evaluateJavascript("window.__interAINetwork?.()", null);
+        });
+    }
+
+    void resumeNetwork() { if (!disposed) network.resume(); }
+    void pauseNetwork() { network.pause(); }
+
+    @JavascriptInterface public String networkStatus() { return network.status(); }
+
+    @SuppressWarnings("deprecation")
+    @JavascriptInterface public String appVersion() {
+        try {
+            String name = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+            return name != null ? name : "";
+        } catch (PackageManager.NameNotFoundException missing) { return ""; }
+    }
+
+    @JavascriptInterface public void openReleases() {
+        activity.runOnUiThread(() -> {
+            if (disposed) return;
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/tian827193936/InterAI/releases/latest")));
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                Toast.makeText(activity, "未找到可用的浏览器", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     @JavascriptInterface public void pickImages(long requestId, int remaining) {
@@ -59,16 +90,14 @@ public final class PhoneBridge {
     @JavascriptInterface public void openTailscale() {
         activity.runOnUiThread(() -> {
             if (disposed) return;
-            Intent intent = activity.getPackageManager().getLaunchIntentForPackage("com.tailscale.ipn");
-            if (intent != null) {
-                try {
-                    activity.startActivity(intent);
-                    return;
-                } catch (ActivityNotFoundException | SecurityException ignored) {
-                    // The package may have been disabled or removed.
-                }
+            try {
+                Intent intent = activity.getPackageManager().getLaunchIntentForPackage(NetworkMonitor.TAILSCALE);
+                if (intent == null) intent = new Intent(Intent.ACTION_MAIN)
+                        .setClassName(NetworkMonitor.TAILSCALE, NetworkMonitor.TAILSCALE + ".MainActivity");
+                activity.startActivity(intent);
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                Toast.makeText(activity, "请确认已安装并启用 Tailscale", Toast.LENGTH_LONG).show();
             }
-            Toast.makeText(activity, "请确认已安装并启用 Tailscale", Toast.LENGTH_LONG).show();
         });
     }
 
@@ -237,6 +266,7 @@ public final class PhoneBridge {
 
     void close() {
         disposed = true;
+        network.pause();
         chunks.clear();
         images.close();
         worker.execute(this::release);

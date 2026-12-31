@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowUpRight, Bell, BellOff, ChevronDown, CircleAlert, Clock3, Folder, FolderCog, LoaderCircle, LogOut, Menu, MessageSquare,
+  Activity, ArrowUpRight, Bell, BellOff, ChevronDown, CircleAlert, Clock3, Folder, FolderCog, LoaderCircle, LogOut, Menu, MessageSquare,
   Monitor, PanelLeftClose, PanelLeftOpen, Plus, QrCode, RefreshCw, Search, SquarePen, X
 } from 'lucide-vue-next'
 import Chat from './Chat.vue'
@@ -12,13 +12,15 @@ import Pair from './Pair.vue'
 import { api, useConsole } from './console.ts'
 import Computers from './Computers.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
-import { android, computer, computers, isTail, saveComputer, verification, type Pairing } from './android.ts'
+import HealthPanel from './HealthPanel.vue'
+import { android, computer, computers, isTail, network, networkStatus, saveComputer, tailHint, verification, type Pairing } from './android.ts'
 
 const stage = ref<'boot' | 'pair' | 'work' | 'offline' | 'verify'>('boot')
 const local = ref(false)
 const drawer = ref(false)
 const collapsed = ref(false)
 const manage = ref(false)
+const health = ref(false)
 const managingProjects = ref(false)
 const pickingProject = ref(false)
 const choosing = ref(false)
@@ -41,21 +43,30 @@ const hiddenMatches = ref(new Set<string>())
 const folded = computed(() => keyword.value ? hiddenMatches.value : hidden.value)
 const waitingToSearch = ref(false)
 const { host, online, projects, threads, paging, loading, busy, loadingHistory, error,
+  serverVersion, latest, latency, checkRelease, probeConnection,
   searchAll, searching,
   state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
   = useConsole(() => {
     stage.value = 'pair'
-    drawer.value = pickingProject.value = false
+    drawer.value = pickingProject.value = health.value = false
     query.value = ''
     hidden.value.clear()
   })
 const project = computed(() => projects.value.find(p => p.id === state.value.thread.projectId))
 const canCreate = computed(() => online.value && !busy.value && projects.value.length > 0)
+const appVersion = android?.appVersion?.() || ''
+const updateAvailable = computed(() => {
+  if (!appVersion || !latest.value) return false
+  const installed = appVersion.split('.').map(Number)
+  const found = latest.value.split('.').map(Number)
+  const i = found.findIndex((v, i) => v !== installed[i])
+  return i !== -1 && found[i] > installed[i]
+})
 const tailRecovery = computed(() => android && !online.value && host.value && computer.value && isTail(computer.value.url))
 const connecting = computed(() => {
   if (!android || !host.value || !computer.value) return '正在连接电脑上的 Codex…'
   return isTail(computer.value.url)
-    ? '正在自动重连。可打开 Tailscale 确认连接，再返回此处。'
+    ? '正在自动重连。' + tailHint.value
     : '正在自动重连，请检查手机和电脑是否在同一局域网。'
 })
 const groups = computed(() => projects.value.flatMap(p => {
@@ -171,7 +182,8 @@ async function logout() {
 function back() {
   const preview = document.querySelector<HTMLDialogElement>('dialog.ia-preview[open]')
   if (preview) { preview.close(); return true }
-  if (choosing.value) picker.value?.back()
+  if (health.value) health.value = false
+  else if (choosing.value) picker.value?.back()
   else if (pickingProject.value) pickingProject.value = false
   else if (managingProjects.value) managingProjects.value = false
   else if (manage.value) manage.value = false
@@ -210,7 +222,7 @@ function followNotification() {
   if (!pendingLink || busy.value) return
   const { target, threadId } = pendingLink
   pendingLink = undefined
-  drawer.value = choosing.value = pickingProject.value = false
+  drawer.value = choosing.value = pickingProject.value = health.value = false
   if (computer.value?.url === target.url && online.value) {
     void open(threadId)
     return
@@ -234,11 +246,21 @@ function resume() {
   }
   if (document.visibilityState !== 'visible' || stage.value !== 'work') return
   if (!online.value) connect()
-  else refresh()
+  else { void probeConnection(); refresh() }
+}
+function networkChanged() {
+  network.value = networkStatus()
+  if (document.visibilityState !== 'visible' || choosing.value || network.value.type === 'offline') return
+  if (stage.value === 'offline') void boot()
+  else if (stage.value === 'work') {
+    if (online.value) void probeConnection(4000)
+    else connect()
+  }
 }
 onMounted(() => {
   if (android) {
     window.__interAIBack = back
+    window.__interAINetwork = networkChanged
     window.__interAINotifications = updatePermission
     window.__interAINotification = followNotification
     updatePermission()
@@ -252,6 +274,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   if (android) delete window.__interAIBack
+  delete window.__interAINetwork
   delete window.__interAINotifications
   delete window.__interAINotification
   clearTimeout(retry)
@@ -338,6 +361,10 @@ onUnmounted(() => {
           <span class="monitor"><Monitor :size="19" /><i :class="{ up: online }"></i></span>
           <div><b class="ellipsis">{{ host || '本地电脑' }}</b><small>{{ online ? 'Codex 已连接' : '正在重连…' }}</small></div>
         </template>
+        <button class="health-button" aria-label="连接状态" title="连接状态" @click="health = true; probeConnection()">
+          <Activity :size="15" /><span>{{ latency && online ? latency + ' ms' : '状态' }}</span>
+          <i v-if="updateAvailable" title="有新版本"></i>
+        </button>
         <button class="glyph" v-if="local" aria-label="设备管理" @click="manage = true; drawer = false"><QrCode /></button>
         <button class="glyph" v-else aria-label="退出配对" title="退出配对" @click="logout"><LogOut /></button>
       </footer>
@@ -391,6 +418,9 @@ onUnmounted(() => {
         <button v-if="local" class="quiet" @click="managingProjects = true"><FolderCog :size="16" />选择共享项目</button>
       </section>
     </main>
+    <HealthPanel v-if="health" :online="online" :host="host" :server-version="serverVersion"
+      :app-version="appVersion" :latest="latest" :latency="latency" :update="updateAvailable"
+      @check="checkRelease" @close="health = false" />
     <ProjectPicker v-if="pickingProject" :projects="projects" :current="project?.id" :disabled="!canCreate"
       @close="pickingProject = false" @pick="create" />
     <ProjectAccess v-if="local && managingProjects" @close="managingProjects = false" />

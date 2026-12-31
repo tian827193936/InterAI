@@ -136,9 +136,13 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
-        if (bridge != null) bridge.refreshNotifications();
+        if (bridge != null) {
+            bridge.resumeNetwork();
+            bridge.refreshNotifications();
+        }
     }
     @Override protected void onPause() {
+        if (bridge != null) bridge.pauseNetwork();
         if (web != null) web.onPause();
         super.onPause();
     }

@@ -5,6 +5,8 @@ import { Bridge } from './bridge.ts'
 import { parseRequest } from './access.ts'
 import type { Project, Push } from './protocol.ts'
 import { MAX_MESSAGE_BYTES } from './images.ts'
+import { latestRelease } from './releases.ts'
+import { version } from './version.ts'
 
 export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: string })[], valid: () => boolean) {
   const push = (message: Push) => {
@@ -43,12 +45,27 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
   let queue = Promise.resolve()
   let count = 0
   let queuedBytes = 0
+  let checking = false
   ws.on('message', (raw, binary) => {
     if (binary || count >= 32 || !Buffer.isBuffer(raw) || queuedBytes + raw.length > 2 * MAX_MESSAGE_BYTES) return ws.close(1008)
     const size = raw.length
     const request = parseRequest(raw.toString())
     if (!request) return ws.close(1008)
     const { id, action } = request
+    if (!valid()) return ws.close(4001)
+    // Probes measure the connection, independent of long history or model requests.
+    if (action.type === 'ping') return push({ type: 'ack', id })
+    if (action.type === 'release') {
+      if (checking) return push({ type: 'ack', id })
+      checking = true
+      void latestRelease().then(version => {
+        checking = false
+        if (!valid()) return
+        push({ type: 'release', version })
+        push({ type: 'ack', id })
+      })
+      return
+    }
     count++
     queuedBytes += size
     queue = queue.then(async () => {
@@ -65,5 +82,5 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
       }
     })
   })
-  push({ type: 'ready', imageInput: true, host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
+  push({ type: 'ready', serverVersion: version, imageInput: true, host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
 }

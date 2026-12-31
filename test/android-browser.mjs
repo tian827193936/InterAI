@@ -12,7 +12,7 @@ const profiles = [
 ]
 
 // Exercise the packaged UI and Android bridge contract without a phone, server or real network.
-async function fixture(t, imageInput) {
+async function fixture(t, imageInput, health = false) {
   const browser = await chromium.launch({ channel: 'chrome' })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true })
@@ -27,16 +27,23 @@ async function fixture(t, imageInput) {
     }
     return route.fulfill({ path: 'dist' + (url.pathname === '/' ? '/index.html' : url.pathname) })
   })
-  await page.addInitScript(({ profiles, imageInput }) => {
+  await page.addInitScript(({ profiles, imageInput, health }) => {
     const mock = window.mock = {
       paired: false, fingerprint: profiles[0].fingerprint, offline: false,
       drop: '', actions: [], connections: [], addresses: [],
       permission: 'disabled', watches: [], notification: '', opened: [],
-      picks: [], sent: [], parts: 0
+      picks: [], sent: [], parts: 0,
+      network: { type: 'wifi', vpn: true, tailscale: 'likely' },
+      silentSocket: null, lostPings: [], releaseVisits: 0
     }
     const fragments = new Map()
     window.InterAI = {
       defaults: () => JSON.stringify(profiles),
+      ...(health ? {
+        networkStatus: () => JSON.stringify(mock.network),
+        appVersion: () => '0.7.1',
+        openReleases() { mock.releaseVisits++ }
+      } : {}),
       pickImages(requestId, remaining) {
         mock.picks.push({ requestId, remaining })
       },
@@ -91,12 +98,19 @@ async function fixture(t, imageInput) {
           reply({ ok: true })
           if (method === 'open') {
             mock.connections.push(socketId)
-            push({ type: 'ready', host: 'System', imageInput, projects: [{ name: 'InterAI', id: 'p0' }] })
+            push({ type: 'ready', host: 'System', imageInput, projects: [{ name: 'InterAI', id: 'p0' }],
+              ...(health ? { serverVersion: '0.7.1' } : {}) })
           }
           if (method !== 'send') return
           const request = JSON.parse(data)
           const { type } = request.action
           mock.actions.push(type)
+          if (health && type === 'ping' && mock.silentSocket === socketId) {
+            // The old route silently dropped packets. Android has not emitted a socket close.
+            mock.lostPings.push(socketId)
+            return
+          }
+          if (health && type === 'release') push({ type: 'release', version: '0.8.0' })
           if (type === 'send') mock.sent.push(request.action)
           if (type === mock.drop) {
             // The bridge accepted the write, but the computer's acknowledgement never arrived.
@@ -120,7 +134,7 @@ async function fixture(t, imageInput) {
         })
       }
     }
-  }, { profiles, imageInput })
+  }, { profiles, imageInput, health })
   const button = name => page.getByRole('button', { name, exact: true })
   const pair = page.getByLabel('配对码')
   const ready = page.getByText('熟悉项目')
@@ -206,6 +220,71 @@ test('Android pairing, reconnect, computer selection and certificate verificatio
   await pair.fill('11223344')
   await button('连接电脑').click()
   await page.getByRole('alert').waitFor()
+  assert.deepEqual(errors, [])
+})
+
+test('Android network changes recover a silent connection, preserve drafts and offer releases', async t => {
+  const { page, button, draft, state, errors } = await fixture(t, true, true)
+  page.setDefaultTimeout(12_000)
+  const probes = (await state()).actions.filter(type => type === 'ping').length
+  assert.ok(probes > 0)
+  // A network hint alone should not discard a healthy socket.
+  await page.evaluate(() => window.__interAINetwork())
+  await page.waitForFunction(count => window.mock.actions.filter(type => type === 'ping').length > count, probes)
+  assert.equal((await state()).connections.length, 1)
+  await draft.fill('仅提交一次')
+  await button('发送消息').click()
+  await button('中断').waitFor()
+  await draft.fill('网络切换前尚未发送的草稿')
+
+  // Change the underlying transport while Android still reports an active VPN.
+  const first = (await state()).connections[0]
+  await page.evaluate(() => {
+    window.mock.silentSocket = window.mock.connections.at(-1)
+    window.mock.network.type = 'mobile'
+    window.__interAINetwork()
+  })
+  await page.waitForFunction(() => window.mock.lostPings.length > 0)
+  assert.equal((await state()).lostPings[0], first)
+  await page.waitForFunction(() => window.mock.opened.length > 0)
+  const recovered = await state()
+  assert.equal(recovered.connections.length, 2)
+  assert.deepEqual(recovered.opened, [{ url: tail, threadId: 't' }])
+  assert.equal(await draft.inputValue(), '网络切换前尚未发送的草稿')
+  assert.deepEqual(recovered.sent.map(action => action.text), ['仅提交一次'])
+
+  await page.evaluate(() => {
+    window.mock.offline = true
+    window.mock.network = { type: 'mobile', vpn: false, tailscale: 'off' }
+    window.__interAINetwork()
+    window.__interAIReceive({ socketId: window.mock.connections.at(-1), type: 'close', code: 1006 })
+  })
+  await page.getByText(/Tailscale 未连接/).first().waitFor()
+  await button('打开 Tailscale').click()
+  assert.equal((await state()).launched, true)
+  await page.evaluate(() => {
+    window.mock.offline = false
+    window.mock.network = { type: 'wifi', vpn: true, tailscale: 'likely' }
+    window.__interAINetwork()
+  })
+  await page.waitForFunction(() => window.mock.opened.length === 2)
+  await page.locator('.banner').waitFor({ state: 'hidden' })
+  assert.equal(await draft.inputValue(), '网络切换前尚未发送的草稿')
+  assert.equal((await state()).sent.length, 1)
+
+  await button('会话菜单').click()
+  await button('连接状态').click()
+  const dialog = page.getByRole('dialog', { name: '连接状态' })
+  const release = dialog.getByRole('button', { name: '查看新版本' })
+  await release.waitFor()
+  await dialog.getByText(/^\d+ ms$/).waitFor()
+  assert.match(await dialog.innerText(), /Wi-Fi/)
+  assert.match(await dialog.innerText(), /0\.7\.1/)
+  assert.match(await dialog.innerText(), /0\.8\.0/)
+  assert.ok((await state()).actions.includes('release'))
+  assert.equal((await state()).releaseVisits, 0)
+  await release.click()
+  assert.equal((await state()).releaseVisits, 1)
   assert.deepEqual(errors, [])
 })
 

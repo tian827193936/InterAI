@@ -93,6 +93,10 @@ export function parseRequest(raw: string): Request | undefined {
   const { type, threadId, projectId, text, turnId, approvalId, allow } = a
   let action: Action | undefined
   switch (type) {
+    case 'ping':
+    case 'release':
+      action = { type }
+      break
     case 'list':
       if (id(projectId) && (a.cursor === undefined || cursor(a.cursor))) {
         action = { type, projectId, cursor: a.cursor }

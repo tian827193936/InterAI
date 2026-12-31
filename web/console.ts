@@ -22,6 +22,11 @@ function empty(projectId = ''): Snapshot {
 
 export function useConsole(expired: () => void) {
   const online = ref(false)
+  const serverVersion = ref('')
+  const latency = ref<number>()
+  const latest = ref<string | null>()
+  let heartbeat: number | undefined
+  let probing = false
   const busy = ref(false)
   const loadingHistory = ref(false)
   const projects = ref<Project[]>([])
@@ -59,16 +64,21 @@ export function useConsole(expired: () => void) {
   const interrupted = Symbol('interrupted')
   const pending = new Map<number, (error?: string | typeof interrupted) => void>()
 
-  function request(action: Action) {
+  function request(action: Action, deadline?: number) {
     return new Promise<void>((resolve, reject) => {
       const ws = socket
       if (!ws || ws.readyState !== WebSocket.OPEN || !online.value) return reject(new Error('连接中断，请稍后重试。'))
       const id = ++sequence
-      const readOnly = action.type === 'list' || action.type === 'history' || action.type === 'open'
+      const probe = action.type === 'ping' || action.type === 'release'
+      const readOnly = probe || action.type === 'list' || action.type === 'history' || action.type === 'open'
       const timer = window.setTimeout(() => {
+        if (probe) {
+          pending.get(id)?.('连接检测超时')
+          return
+        }
         pending.get(id)?.(readOnly ? interrupted : '等待电脑响应超时，请核对记录后再试。')
         ws.close()
-      }, action.type === 'send' && action.images?.length ? 120_000 : 45_000)
+      }, deadline ?? (action.type === 'send' && action.images?.length ? 120_000 : 45_000))
       pending.set(id, reason => {
         clearTimeout(timer)
         pending.delete(id)
@@ -81,6 +91,33 @@ export function useConsole(expired: () => void) {
       })
       ws.send(JSON.stringify({ id, action }))
     })
+  }
+
+  async function probeConnection(deadline = 8000) {
+    if (!serverVersion.value || !online.value || probing || document.visibilityState !== 'visible') return
+    const current = generation
+    const started = performance.now()
+    probing = true
+    try {
+      await request({ type: 'ping' }, deadline)
+      if (generation === current) latency.value = Math.max(1, Math.round(performance.now() - started))
+    } catch {
+      if (generation === current) {
+        latency.value = undefined
+        // A large photo upload can block an otherwise healthy socket. Its own
+        // write deadline handles that case without interrupting or replaying it.
+        if (!busy.value && document.visibilityState === 'visible') connect()
+      }
+    } finally {
+      if (generation === current) probing = false
+    }
+  }
+  async function checkRelease() {
+    if (!android?.appVersion || !serverVersion.value || !online.value) return
+    const current = generation
+    latest.value = undefined
+    try { await request({ type: 'release' }, 10_000) }
+    catch { if (current === generation) latest.value = null }
   }
 
   function report(reason: unknown) {
@@ -199,9 +236,16 @@ export function useConsole(expired: () => void) {
     const view = state.value
     switch (e.type) {
       case 'ack': return pending.get(e.id)?.(e.error)
+      case 'release': latest.value = e.version; return
       case 'error': error.value = e.message; return
       case 'ready': {
         online.value = true
+        serverVersion.value = e.serverVersion || ''
+        if (serverVersion.value) {
+          void probeConnection()
+          void checkRelease()
+          heartbeat = window.setInterval(() => void probeConnection(), 15_000)
+        }
         imageEnabled.value = e.imageInput === true
         attempt = 0
         clearTimeout(timeout)
@@ -271,6 +315,9 @@ export function useConsole(expired: () => void) {
 
   function disconnect() {
     generation++
+    clearInterval(heartbeat)
+    probing = false
+    latency.value = undefined
     batch++
     searching.value = false
     loading.clear()
@@ -315,12 +362,15 @@ export function useConsole(expired: () => void) {
     threads.clear()
     paging.clear()
     host.value = ''
+    serverVersion.value = ''
+    latest.value = undefined
     projects.value = []
     state.value = empty()
     error.value = ''
     expired()
   }
   onUnmounted(disconnect)
-  return { host, online, projects, threads, paging, loading, searching, searchAll, busy, loadingHistory, error,
+  return { host, online, serverVersion, latency, latest, checkRelease, probeConnection,
+    projects, threads, paging, loading, searching, searchAll, busy, loadingHistory, error,
     state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }
 }

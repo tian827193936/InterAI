@@ -1,4 +1,4 @@
-# InterAI 0.7.0
+# InterAI 0.7.1
 
 在 Android 应用或手机浏览器中查看和控制电脑上的 Codex 会话。应用会记住电脑地址，点开桌面上的 InterAI 即可连接。原有网页入口仍可使用。连接同一 Wi-Fi 时可以直接使用局域网。外出时可以通过 Tailscale 私有网络访问，电脑无需公网 IP，也不用在路由器上做端口映射。
 
@@ -102,6 +102,27 @@ npm.cmd start -- "D:\Projects\App" "D:\Projects\Firmware"
 
 旧版仍在 4317 运行时，可用 `npm.cmd start -- --parallel` 临时并行启动新版，管理页为 [127.0.0.1:4327](http://127.0.0.1:4327/)，局域网端口改为 4328，Tailscale 端口仍为 4319。用 `npm.cmd stop -- --parallel` 单独停止该实例。并行实例和旧版的配对信息各自独立。
 
+## 连接状态与更新
+
+点侧栏底部的延迟读数查看电脑、Codex、网络与版本。往返延迟来自和电脑工作台之间的应用层心跳，不代表模型生成时间。Android 应用切换网络后会检测当前连接，遇到无响应时重新建立连接。手机上的 VPN 状态只能辅助判断，Tailscale 实际连通性以电脑响应为准。重新连接不会自动重发消息。
+
+Android 连接电脑后，电脑会查询本项目 GitHub 的最新正式版本。只识别包含对应通用 APK 的发布，成功结果缓存 6 小时，失败后至少等 1 分钟再试。查询不发送项目名、设备标识或会话内容。发现新版时点「查看新版本」打开发布页，自行选择是否下载和安装。
+
+## Windows 登录启动和异常恢复
+
+首次使用请先执行 `npm.cmd run build`。登录启动可选，依赖 Windows Script Host 和 VBScript。使用同一个 Windows 用户，在工程目录运行以下命令。
+
+| 操作 | PowerShell 命令 |
+| --- | --- |
+| 查看当前用户的登录启动设置 | `.\scripts\autostart.ps1 -Action Status` |
+| 启用下次登录启动 | `.\scripts\autostart.ps1 -Action Enable` |
+| 立即在后台启动并监控 | `.\scripts\autostart.ps1 -Action Start` |
+| 关闭后续登录启动 | `.\scripts\autostart.ps1 -Action Disable` |
+
+启用时会在当前用户的启动文件夹中创建 InterAI 快捷方式。使用自定义启动目录时，给 Enable 和 Start 命令追加相同的 `-Projects` 路径数组。启动时检测到管理端口已占用会直接退出。切换已有手动服务时先用 `npm.cmd stop` 停止。也可运行 `node.exe scripts/supervisor.ts` 在当前终端监控，适用于没有 VBScript 的环境。
+
+监控程序会在服务异常退出后自动重试，间隔从 2 秒逐步延长到 1 分钟。主动执行 `npm.cmd stop` 后本次监控会退出。诊断记录位于 `%LOCALAPPDATA%\InterAI\startup.log`，仅记录时间与状态。关闭登录启动不会结束已运行的服务。
+
 ## 在 Windows 上构建 Android 应用
 
 准备 JDK 17、Gradle 8.8、Android SDK Platform 35 和 Build-Tools 34.0.0。设置 `JAVA_HOME` 和 `ANDROID_HOME`，并确保 `gradle.bat` 在 PATH 中，或将 `INTERAI_GRADLE` 指向其完整路径。在项目根目录安装好 npm 依赖后，选择一种构建方式。
@@ -114,9 +135,9 @@ npm.cmd start -- "D:\Projects\App" "D:\Projects\Firmware"
 .\scripts\build-apk.ps1
 ```
 
-两种方式都生成 `release/InterAI-0.7.0.apk`，后一次构建会覆盖同版本文件。依赖已缓存时可加 `-Offline`。个人版会读取本机 4327、4317 工作台上已开启的入口，核验后写入地址和公开证书指纹。包内不含配对码、登录凭据或 API Key。向他人分发时建议构建通用版。
+两种方式都生成 `release/InterAI-0.7.1.apk`，后一次构建会覆盖同版本文件。依赖已缓存时可加 `-Offline`。个人版会读取本机 4327、4317 工作台上已开启的入口，核验后写入地址和公开证书指纹。包内不含配对码、登录凭据或 API Key。向他人分发时建议构建通用版。
 
-脚本自动签名并校验 APK。签名密钥保存在 `%LOCALAPPDATA%\InterAI\signing`，密码由当前 Windows 用户的 DPAPI 保护。请妥善保管签名文件，覆盖升级需沿用原密钥。已连接并授权 USB 调试的手机可执行 `adb.exe install -r .\release\InterAI-0.7.0.apk` 安装或升级。
+脚本自动签名并校验 APK。签名密钥保存在 `%LOCALAPPDATA%\InterAI\signing`，密码由当前 Windows 用户的 DPAPI 保护。请妥善保管签名文件，覆盖升级需沿用原密钥。已连接并授权 USB 调试的手机可执行 `adb.exe install -r .\release\InterAI-0.7.1.apk` 安装或升级。
 
 ## 范围和权限
 

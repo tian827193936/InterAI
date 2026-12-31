@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ArrowUpRight, Check, ChevronDown, LoaderCircle, Monitor, RefreshCw, ShieldAlert, WifiOff } from 'lucide-vue-next'
-import { android, computer, isTail, verification } from './android.ts'
+import { android, computer, isTail, tailHint, verification } from './android.ts'
 
 defineProps<{ loading: boolean }>()
 const emit = defineEmits<{ retry: []; manage: []; trust: [] }>()
@@ -41,7 +41,7 @@ const checked = ref(false)
       <template v-else>
         <span class="badge"><WifiOff :size="27" /></span>
         <h1>暂时连不上电脑</h1>
-        <p v-if="isTail(computer.url)">打开 Tailscale 检查连接，返回后会自动重试。请确认电脑已接入同一网络并开启外网访问。</p>
+        <p v-if="isTail(computer.url)">{{ tailHint }}返回后会自动重试。</p>
         <p v-else>请确认手机和电脑在同一 Wi-Fi 下，且工作台已开启局域网访问。</p>
         <div class="url">{{ computer.url }}</div>
         <button class="primary" @click="emit('retry')"><RefreshCw :size="16" />重新连接</button>

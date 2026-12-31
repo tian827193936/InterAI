@@ -15,6 +15,9 @@ declare global {
       postChunk?(id: number, index: number, total: number, chunk: string): void
       pickImages?(requestId: number, remaining: number): void
       openTailscale(): void
+      networkStatus?(): string
+      appVersion?(): string
+      openReleases?(): void
       notifications?(): string
       setNotifications?(enabled: boolean): void
       watchTask?(url: string, fingerprint: string, threadId: string, turnId: string): void
@@ -24,6 +27,7 @@ declare global {
     __interAIChunk?: (index: number, total: number, chunk: string) => void
     __interAIImages?: (id: number, images: string[], error: string) => void
     __interAIBack?: () => boolean
+    __interAINetwork?: () => void
     __interAINotifications?: () => void
     __interAINotification?: () => void
   }
@@ -31,6 +35,24 @@ declare global {
 
 // Only the bundled application origin has access to the Android transport.
 export const android = location.origin === 'https://app.interai.local' ? window.InterAI : undefined
+export type NetworkStatus = {
+  type: 'wifi' | 'mobile' | 'ethernet' | 'other' | 'offline' | 'unknown'
+  tailscale: 'likely' | 'off' | 'missing' | 'unknown'
+  vpn: boolean
+}
+export function networkStatus(): NetworkStatus {
+  try {
+    if (android?.networkStatus) return JSON.parse(android.networkStatus())
+  } catch { /* An older native bridge may not supply network details. */ }
+  return { type: 'unknown', tailscale: 'unknown', vpn: false }
+}
+export const network = ref(networkStatus())
+export const tailHint = computed(() => {
+  if (network.value.type === 'offline') return '手机当前没有网络，请检查 Wi-Fi 或移动数据。'
+  if (network.value.tailscale === 'missing') return '手机未安装或未启用 Tailscale。'
+  if (network.value.tailscale === 'off') return '手机上的 Tailscale 未连接，请打开并连接。'
+  return '请检查两端的 Tailscale 连接及电脑上的外网入口。'
+})
 const privateKey = 'interai.computers.v1'
 const validPin = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/
 export function isTail(url: string) { return url.startsWith('https://100.') }

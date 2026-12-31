@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { startGateway, interfaces } from './gateway.ts'
 import { serveCodex } from './transport.ts'
 import { createTaskStatus } from './task-status.ts'
+import { version } from './version.ts'
 
 const args = process.argv.slice(2)
 const parallel = args[0] === '--parallel'
@@ -35,7 +36,7 @@ function shutdown() {
   taskStatus.close()
   app.close()
 }
-console.log('InterAI 0.7.0  ' + app.url)
+console.log('InterAI ' + version + '  ' + app.url)
 console.log('授权项目  ' + (projects.current().map(p => p.name).join('、') || '暂无，在本机管理项目中选择'))
 console.log('已检查本机可信设备。点击“连接手机”可管理局域网和 Tailscale 配对。')
 process.once('SIGINT', shutdown)

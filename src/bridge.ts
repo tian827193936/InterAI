@@ -27,7 +27,8 @@ type View = {
 
 class UserError extends Error {}
 
-const errors: Record<Action['type'], string> = {
+type BridgeAction = Exclude<Action, {type: 'ping' | 'release'}>
+const errors: Record<BridgeAction['type'], string> = {
   list: '无法获取会话列表，请刷新重试。',
   open: '无法打开会话，请检查电脑上的 Codex 是否在线。',
   create: '无法新建会话，请检查项目目录及 Codex 设置。',
@@ -69,7 +70,7 @@ export class Bridge {
     this.emit = () => {}
   }
 
-  async handle(action: Action) {
+  async handle(action: BridgeAction) {
     if (this.disposed) throw new UserError('连接已关闭')
     try {
       switch (action.type) {
