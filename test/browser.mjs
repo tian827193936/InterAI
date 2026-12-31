@@ -50,6 +50,11 @@ async function fixture(t, mobile, imageInput) {
       return res.end(JSON.stringify({ ok: true }))
     }
     if (!mobile && path === '/api/manage') return res.end(JSON.stringify(manage))
+    if (!mobile && path === '/api/projects' && req.method === 'GET') {
+      return res.end(JSON.stringify({ revision: '1', projects: [
+        { ...project, cwd: 'D:/demo/InterAI', available: true, shared: true, count: 2, home: false }
+      ] }))
+    }
     if (!mobile && path === '/api/invite' && req.method === 'POST') {
       let body = ''
       for await (const chunk of req) body += chunk
@@ -119,6 +124,59 @@ async function fixture(t, mobile, imageInput) {
   }
   return { origin: 'http://127.0.0.1:' + server.address().port, actions, invites, code, push, restart }
 }
+
+test('托盘链接仅在本机打开一次指定弹窗，不生成配对码或更改共享范围', async t => {
+  const desktop = await fixture(t, false)
+  const phone = await fixture(t, true)
+  const browser = await chromium.launch({ channel: 'chrome' })
+  t.after(() => browser.close())
+  const errors = []
+  const requests = []
+  async function visit(mock, hash) {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(8000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/*', route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      if (url.origin !== mock.origin) return route.abort()
+      if (url.pathname.startsWith('/api/') && url.pathname !== '/api/info') {
+        requests.push([req.method(), url.pathname])
+      }
+      return route.continue()
+    })
+    await page.goto(mock.origin + '/#' + hash)
+    await page.getByLabel('向 Codex 发送消息').waitFor()
+    assert.equal(new URL(page.url()).hash, '')
+    return page
+  }
+  // An unpaired browser can still consume an ordinary pairing link.
+  const pairing = await visit(phone, 'pair=12345678')
+  await pairing.close()
+  assert.deepEqual(requests.splice(0), [['POST', '/api/pair']])
+  for (const [hash, title, path] of [
+    ['devices', '连接手机', '/api/manage'], ['projects', '管理项目', '/api/projects']
+  ]) {
+    const page = await visit(desktop, hash)
+    const dialog = page.getByRole('dialog', { name: title })
+    await dialog.waitFor()
+    if (hash === 'devices') await dialog.getByText('开启手机访问并生成配对码').waitFor()
+    else await dialog.getByRole('checkbox').first().waitFor({ state: 'attached' })
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.reload()
+    await page.getByLabel('向 Codex 发送消息').waitFor()
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+    await page.close()
+    assert.ok(requests.length && requests.every(([method, endpoint]) => method === 'GET' && endpoint === path))
+    requests.length = 0
+    const remote = await visit(phone, hash)
+    assert.equal(await remote.locator('dialog[open]').count(), 0)
+    assert.deepEqual(requests, [])
+    await remote.close()
+  }
+  assert.deepEqual(desktop.invites, [])
+  assert.deepEqual(errors, [])
+})
 
 test('Web photo picker, preview, image-only send, and paste into a follow-up', async t => {
   const mock = await fixture(t, false, true)

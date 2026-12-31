@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.Product)" Name="InterAI" Language="1033" Version="$(var.Version)"
+           Manufacturer="InterAI" UpgradeCode="959852A7-AA0A-47B8-9CE8-94630E2A71EE">
+    <Package InstallerVersion="500" InstallScope="perUser" InstallPrivileges="limited" Compressed="yes" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize" MigrateFeatures="no"
+                  DowngradeErrorMessage="A newer version of InterAI is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="InterAI.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="InterAI.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="INSTALLLEVEL" Value="1" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="InterAI" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Menu" Guid="75F56233-0EC8-47E5-8961-E8832C391D10">
+          <Shortcut Id="InterAIStart" Name="InterAI" Target="[INSTALLDIR]InterAI.exe" WorkingDirectory="INSTALLDIR"
+                    Icon="InterAI.ico" Advertise="no" />
+          <RemoveFolder Id="RemoveEmptyPrograms" Directory="UserPrograms" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\InterAI\Desktop" Name="Menu" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+      <Directory Id="StartupFolder">
+        <Component Id="LoginShortcut" Guid="EA8CD019-5408-4775-BAC6-D851B7E0593F">
+          <Shortcut Id="InterAILogin" Name="InterAI Desktop" Target="[INSTALLDIR]InterAI.exe" Arguments="--tray"
+                    WorkingDirectory="INSTALLDIR" Icon="InterAI.ico" Advertise="no" />
+          <RegistryValue Root="HKCU" Key="Software\InterAI\Desktop" Name="Login" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="InterAI" Level="1" Absent="disallow" AllowAdvertise="no">
+      <ComponentGroupRef Id="Payload" />
+      <ComponentRef Id="Menu" />
+    </Feature>
+    <Feature Id="LoginStart" Title="Launch at sign-in" Level="2" AllowAdvertise="no">
+      <ComponentRef Id="LoginShortcut" />
+    </Feature>
+  </Product>
+</Wix>

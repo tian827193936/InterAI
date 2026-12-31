@@ -169,7 +169,12 @@ async function boot() {
     if (current !== bootId) return
     local.value = !android && info.local
     if (info.paired) {
-      if (location.hash) window.history.replaceState({}, '', '/')
+      const shortcut = location.hash
+      if (shortcut) window.history.replaceState({}, '', '/')
+      // Tray shortcuts only open a dialog on the local workbench. Pairing
+      // fragments are handled separately by Pair when the device is unpaired.
+      if (local.value && shortcut === '#devices') manage.value = true
+      if (local.value && shortcut === '#projects') managingProjects.value = true
       enter(info)
     } else stage.value = 'pair'
   } catch {
