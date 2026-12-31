@@ -3,13 +3,17 @@ import type { WebSocket } from 'ws'
 import { connect, runningDaemon } from './client.ts'
 import { Bridge } from './bridge.ts'
 import { parseRequest } from './access.ts'
-import type { Project, Push } from './protocol.ts'
+import type { Push } from './protocol.ts'
+import type { Root } from './projects.ts'
+import { readWorkspace } from './workspace.ts'
+import { WorkspaceError } from './workspace-types.ts'
 import { MAX_MESSAGE_BYTES } from './images.ts'
 import { latestRelease } from './releases.ts'
 import { version } from './version.ts'
 import { listTasks } from './tasks.ts'
 
-export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: string })[], valid: () => boolean) {
+export async function serveCodex(ws: WebSocket, projects: Root[], valid: () => boolean,
+  open = () => connect(runningDaemon(), 'interai')) {
   const push = (message: Push) => {
     if (ws.readyState !== ws.OPEN) return
     if (ws.bufferedAmount > 12 * 1024 * 1024) return ws.close(1013)
@@ -17,7 +21,7 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
   }
   let client: Awaited<ReturnType<typeof connect>>
   try {
-    client = await connect(runningDaemon(), 'interai')
+    client = await open()
   } catch {
     push({ type: 'error', message: '无法连接 Codex，请在电脑上检查后台服务。' })
     ws.close(1011)
@@ -48,6 +52,7 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
   let queuedBytes = 0
   let checking = false
   let listingTasks = false
+  let browsing = 0
   ws.on('message', (raw, binary) => {
     if (binary || count >= 32 || !Buffer.isBuffer(raw) || queuedBytes + raw.length > 2 * MAX_MESSAGE_BYTES) return ws.close(1008)
     const size = raw.length
@@ -57,6 +62,18 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
     if (!valid()) return ws.close(4001)
     // Probes measure the connection, independent of long history or model requests.
     if (action.type === 'ping') return push({ type: 'ack', id })
+    if (action.type === 'workspace') {
+      // File and Git reads never queue ahead of approvals or a running turn.
+      if (browsing >= 3) return push({ type: 'ack', id, error: '项目读取繁忙，请稍后刷新。' })
+      browsing++
+      void readWorkspace(projects, action).then(workspace => {
+        if (valid()) push({ type: 'ack', id, workspace })
+      }).catch(error => {
+        if (valid()) push({ type: 'ack', id, error: error instanceof WorkspaceError ?
+          error.message : '暂时无法读取项目，请刷新后重试。' })
+      }).finally(() => { browsing-- })
+      return
+    }
     if (action.type === 'tasks') {
       // A slow project must not block the foreground conversation or an approval.
       if (listingTasks) return push({ type: 'ack', id, error: '正在同步任务，请稍后再试。' })
@@ -97,6 +114,6 @@ export async function serveCodex(ws: WebSocket, projects: (Project & { cwd: stri
       }
     })
   })
-  push({ type: 'ready', taskCenter: true, serverVersion: version, imageInput: true,
-    host: hostname(), projects: projects.map(({ id, name }) => ({ id, name })) })
+  push({ type: 'ready', taskCenter: true, serverVersion: version, imageInput: true, workspace: true,
+    host: hostname(), projects: projects.map(({ id, name, files }) => ({ id, name, ...(files ? { files: true } : {}) })) })
 }

@@ -7,6 +7,7 @@ import { api } from './console.ts'
 type Directory = {
   id: string; name: string; cwd: string; count: number; allCount?: number; install?: boolean
   shared: boolean; home: boolean; available: boolean
+  files?: boolean; canShareFiles?: boolean
 }
 type Catalog = {
   revision: string; projects: Directory[]; setup?: boolean; canPick?: boolean
@@ -16,6 +17,7 @@ const emit = defineEmits<{ saved: []; close: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const data = ref<Catalog>()
 const selected = ref(new Set<string>())
+const files = ref(new Set<string>())
 const allProviders = ref(false)
 const query = ref('')
 const adding = ref<'path' | 'pick'>()
@@ -33,6 +35,8 @@ const keyword = computed(() => query.value.trim().toLowerCase())
 const visible = computed(() => projects.value.filter(p =>
   p.name.toLowerCase().includes(keyword.value) || p.cwd.toLowerCase().includes(keyword.value)))
 const chosen = computed(() => projects.value.filter(p => selected.value.has(p.id)))
+const fileIds = computed(() => chosen.value.filter(p => files.value.has(p.id)).map(p => p.id))
+const supportsFiles = computed(() => projects.value.some(p => p.canShareFiles !== undefined))
 const unknownCount = computed(() => allProviders.value && data.value?.allUnavailable)
 const showOther = computed(() => !allProviders.value && !data.value?.allUnavailable)
 function sessions(p: Directory) {
@@ -41,14 +45,17 @@ function sessions(p: Directory) {
 const count = computed(() => chosen.value.reduce((sum, p) => sum + sessions(p), 0))
 const extra = computed(() => chosen.value.reduce((sum, p) => sum + Math.max(0, (p.allCount ?? p.count) - p.count), 0))
 const changed = computed(() => allProviders.value !== !!data.value?.allProviders ||
-  projects.value.some(p => selected.value.has(p.id) !== p.shared))
+  projects.value.some(p => selected.value.has(p.id) !== p.shared || files.value.has(p.id) !== !!p.files))
 const canSave = computed(() => !busy.value && (changed.value || data.value?.setup) && !path.value.trim())
 const canAdd = computed(() => visible.value.some(p => p.available && !selected.value.has(p.id)))
 const canRemove = computed(() => visible.value.some(p => selected.value.has(p.id)))
 
 function toggleVisible(add: boolean) {
   for (const p of visible.value) {
-    if (!add) selected.value.delete(p.id)
+    if (!add) {
+      selected.value.delete(p.id)
+      files.value.delete(p.id)
+    }
     else if (p.available) selected.value.add(p.id)
   }
 }
@@ -91,6 +98,7 @@ async function load() {
   try {
     const latest = await api<Catalog>('projects')
     selected.value = new Set(latest.projects.filter(p => p.shared).map(p => p.id))
+    files.value = new Set(latest.projects.filter(p => p.files && p.shared).map(p => p.id))
     allProviders.value = !!latest.allProviders
     added.value = undefined
     togglePath(false)
@@ -106,6 +114,7 @@ async function save() {
   try {
     await api<Catalog>('projects', {
       revision: data.value.revision, ids: chosen.value.map(p => p.id),
+      ...(supportsFiles.value ? { fileIds: fileIds.value } : {}),
       ...(data.value.allProviders !== undefined ? { allProviders: allProviders.value } : {})
     })
     emit('saved')
@@ -134,7 +143,7 @@ onMounted(() => {
         <b>勾选工作目录，再点「保存共享范围」。</b>
         手机只显示已共享的项目。未列出的目录可手动添加，一般无需勾选安装目录。
       </p>
-      <p v-else class="description">所有已配对设备都可以操作所选目录的会话并新建任务。已有会话保留原权限。</p>
+      <p v-else class="description">所有已配对设备都可以操作所选目录的会话并新建任务。<template v-if="supportsFiles">如需只读浏览代码与变更，请为对应目录勾选「文件与 Git」。</template></p>
       <div class="tools">
         <div class="searchbar">
           <Search :size="16" />
@@ -183,27 +192,38 @@ onMounted(() => {
         <button :disabled="busy || !canRemove" @click="toggleVisible(false)">{{ keyword ? '取消匹配' : '全部取消' }}</button>
       </div>
       <div v-if="data" class="directories" role="group" aria-label="项目目录">
-        <label v-for="(p, index) in visible" :key="p.id" :class="{ chosen: selected.has(p.id), offline: !p.available }">
-          <input v-model="selected" type="checkbox" :value="p.id" :aria-label="'共享 ' + p.name"
-            :data-added="p.id === added?.id ? '' : undefined"
-            :aria-describedby="'directory-' + index" :disabled="busy || (!p.available && !selected.has(p.id))">
-          <span class="directory" :id="'directory-' + index">
-            <span class="name">
-              <b>{{ p.name }}</b>
-              <span v-if="p.install" class="badge">安装目录</span>
-              <span v-if="p.home" class="badge home">个人文件</span>
-              <span v-if="showOther && p.count === 0 && p.allCount" class="badge other">其他服务商 {{ p.allCount }} 条</span>
-              <span v-if="!p.available" class="badge">目录未就绪</span>
+        <div v-for="(p, index) in visible" :key="p.id" class="entry" :class="{ chosen: selected.has(p.id), offline: !p.available }">
+          <label class="share">
+            <input v-model="selected" type="checkbox" :value="p.id" :aria-label="'共享 ' + p.name"
+              @change="!($event.target as HTMLInputElement).checked && files.delete(p.id)"
+              :data-added="p.id === added?.id ? '' : undefined"
+              :aria-describedby="'directory-' + index" :disabled="busy || (!p.available && !selected.has(p.id))">
+            <span class="directory" :id="'directory-' + index">
+              <span class="name">
+                <b>{{ p.name }}</b>
+                <span v-if="p.install" class="badge">安装目录</span>
+                <span v-if="p.home" class="badge home">个人文件</span>
+                <span v-if="showOther && p.count === 0 && p.allCount" class="badge other">其他服务商 {{ p.allCount }} 条</span>
+                <span v-if="!p.available" class="badge">目录未就绪</span>
+              </span>
+              <small>{{ p.cwd }}</small>
             </span>
-            <small>{{ p.cwd }}</small>
-          </span>
-          <span v-if="unknownCount" class="total" aria-label="会话数暂不可用">—</span>
-          <span v-else class="total">{{ sessions(p) }} 条</span>
-        </label>
+            <span v-if="unknownCount" class="total" aria-label="会话数暂不可用">—</span>
+            <span v-else class="total">{{ sessions(p) }} 条</span>
+          </label>
+          <label v-if="p.canShareFiles && selected.has(p.id)" class="files" :class="{ enabled: files.has(p.id) }">
+            <input v-model="files" type="checkbox" :value="p.id" :aria-label="'文件与 Git ' + p.name"
+              :disabled="busy || (!p.available && !files.has(p.id))">
+            文件与 Git
+          </label>
+        </div>
         <p v-if="!visible.length" class="empty">{{ keyword ? '没有匹配的目录' : '暂未发现项目，请刷新重试。' }}</p>
       </div>
       <p v-else-if="loading" class="empty" role="status">正在读取 Codex 项目…</p>
       <Diagnostics v-if="!data || data.setup !== undefined" />
+      <p v-if="fileIds.length" class="notice">
+        <TriangleAlert :size="15" />保存后，所有已配对设备可只读浏览 {{ fileIds.length }} 个目录及其子目录。请确认文件和 Git 差异中没有敏感内容。
+      </p>
       <p v-if="chosen.some(p => p.home)" class="notice">
         <TriangleAlert :size="15" />已选用户主目录，任务可能访问其中的个人文件。
       </p>
@@ -248,11 +268,15 @@ form { margin-top: 10px }
 .bulk button:hover:enabled { text-decoration: underline }
 .directories { overflow: auto; min-height: 130px; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 12px }
 .directories + .diagnostics { margin-top: 5px }
-.directories label { display: flex; align-items: center; gap: 12px; padding: 11px 13px; cursor: pointer }
-.directories label+label { border-top: 1px solid var(--line) }
-.directories label.chosen { background: #f3f6ff }
-.directories label.offline:not(.chosen) { color: var(--muted); cursor: default }
-.directories label:focus-within, .directories label:hover:not(.offline) { background: #ecf1ff }
+.entry, .entry label { display: flex; align-items: center }
+.entry label { cursor: pointer }
+.share { min-width: 0; flex: 1; gap: 12px; padding: 11px 13px }
+.files { gap: 6px; min-height: 38px; padding: 0 12px; font-size: 12px; border-left: 1px solid var(--line); color: var(--muted) }
+.files.enabled { color: var(--blue) }
+.entry+.entry { border-top: 1px solid var(--line) }
+.entry.chosen { background: #f3f6ff }
+.entry.offline:not(.chosen) .share { color: var(--muted); cursor: default }
+.entry:focus-within, .entry:hover:not(.offline) { background: #ecf1ff }
 input[type=checkbox] { margin: 0; flex: none; width: 17px; height: 17px; accent-color: var(--blue); cursor: inherit }
 .directory { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .name { flex-wrap: wrap; gap: 5px 8px }
@@ -276,7 +300,9 @@ footer { justify-content: space-between; margin-top: 12px; border-top: 1px solid
   form .tools { flex-wrap: wrap; justify-content: flex-end }
   form .searchbar { flex-basis: 100% }
   .bulk { gap: 9px }
-  .directories label { padding: 11px 9px; gap: 9px }
+  .entry { flex-wrap: wrap }
+  .share { flex-basis: 100%; padding: 11px 9px; gap: 9px }
+  .files { margin: -8px 0 2px 25px; border: 0 }
   footer .primary { width: 100% }
 }
 </style>

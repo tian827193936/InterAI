@@ -6,10 +6,13 @@ import { basename, dirname, isAbsolute, join, normalize, parse, sep } from 'node
 import { connect, runningDaemon, type Rpc } from './client.ts'
 import type { Project } from './protocol.ts'
 import type { ThreadInfo } from './codex-view.ts'
+import { workspaceRootAllowed } from './workspace-files.ts'
+import { projectKey, sameRoot } from './project-path.ts'
 
 export type Root = Project & { cwd: string; allProviders?: boolean }
 type Candidate = Root & {
   count: number; allCount: number; home: boolean; available: boolean; shared: boolean; install: boolean
+  canShareFiles: boolean
 }
 type Counts = { cwd: string; count: number; allCount?: number }
 type DirectoryIndex = Map<string, Counts> & { allUnavailable?: boolean }
@@ -17,16 +20,7 @@ type Entry = { id: string; cwd: string }
 type Page = { data: Entry[]; nextCursor?: string | null }
 export const sources = ['cli', 'vscode', 'exec', 'appServer']
 
-export function projectKey(cwd: string) {
-  let path = normalize(cwd)
-  if (path.endsWith(sep) && path !== parse(path).root) path = path.slice(0, -1)
-  // Linux directories accessed through WSL may differ only in case.
-  return process.platform === 'win32' && !path.startsWith('\\\\') ? path.toLowerCase() : path
-}
-
-export function sameRoot(root: { cwd: string }, cwd: string) {
-  return !!cwd && isAbsolute(cwd) && projectKey(root.cwd) === projectKey(cwd)
-}
+export { projectKey, sameRoot } from './project-path.ts'
 
 function hash(value: string) {
   return createHash('sha256').update(value).digest('hex').slice(0, 24)
@@ -148,6 +142,11 @@ function manualPath(value: unknown) {
 export function projectAccess(initial: string[], file: string,
   scan: () => Promise<DirectoryIndex> = discover, options: Options = {}) {
   let selected = initial
+  const install = options.desktop ? projectKey(initial[0]) : undefined
+  const canShareFiles = (path: string) => projectKey(path) !== install && workspaceRootAllowed(path)
+  // File access must be explicitly granted. Never infer it from existing
+  // session sharing, including previous installations and trusted devices.
+  let fileKeys = new Set<string>()
   let setup = false
   let allProviders = false
   let allUnavailable = false
@@ -160,6 +159,9 @@ export function projectAccess(initial: string[], file: string,
         (!legacy && typeof saved.allProviders !== 'boolean')) throw new Error()
     selected = paths
     allProviders = !legacy && saved.allProviders
+    if (!legacy && Array.isArray(saved.filePaths)) {
+      fileKeys = new Set(selected.filter(p => saved.filePaths.includes(p) && canShareFiles(p)).map(projectKey))
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       console.warn('无法读取共享目录设置，已暂停项目共享。请在本机重新选择项目。')
@@ -169,11 +171,13 @@ export function projectAccess(initial: string[], file: string,
       setup = true
     }
   }
-  let active = roots(selected, allProviders)
+  function activeProjects() {
+    return roots(selected, allProviders).map(p => fileKeys.has(projectKey(p.cwd)) ? { ...p, files: true } : p)
+  }
+  let active = activeProjects()
   let revision = randomUUID()
   let catalog: Candidate[] = []
   const pending = new Map<string, Candidate>()
-  const install = options.desktop ? projectKey(initial[0]) : undefined
   function state() { return { revision, projects: catalog, setup, allProviders, allUnavailable, canPick: !!options.pick } }
   function check(expected: unknown) {
     if (expected !== revision || !catalog.length) throw new Error('项目列表已更新，请刷新后再试。')
@@ -183,6 +187,7 @@ export function projectAccess(initial: string[], file: string,
     return {
       ...p, count: counts?.count ?? 0, allCount: counts?.allCount ?? counts?.count ?? 0,
       home: k === projectKey(homedir()), install: k === install,
+      files: fileKeys.has(k), canShareFiles: canShareFiles(p.cwd),
       shared: selected.some(path => k === projectKey(path)), available: ready
     }
   }
@@ -236,7 +241,7 @@ export function projectAccess(initial: string[], file: string,
       pending.set(item.id, item)
       return item
     },
-    async save(expected: unknown, ids: unknown, providers: unknown = allProviders) {
+    async save(expected: unknown, ids: unknown, providers: unknown = allProviders, fileIds?: unknown) {
       check(expected)
       if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || typeof providers !== 'boolean') {
         throw new Error('项目选择无效。')
@@ -247,27 +252,38 @@ export function projectAccess(initial: string[], file: string,
       for (const p of pending.values()) if (!choices.has(p.id)) choices.set(p.id, p)
       const chosen = [...choices.values()].filter(p => allowed.has(p.id) && (p.shared || p.available))
       if (chosen.length !== ids.length) throw new Error('请选择列表中的可用项目。')
-      const changed = providers !== allProviders || chosen.length !== selected.length || chosen.some(p => !p.shared)
+      const requested = fileIds === undefined ? chosen.filter(p => p.files).map(p => p.id) : fileIds
+      if (!Array.isArray(requested) || requested.some(id => typeof id !== 'string')) throw new Error('文件授权无效。')
+      const readable = new Set(requested)
+      const filePaths = chosen.filter(p => readable.has(p.id) && p.canShareFiles && (p.available || p.files))
+        .map(p => p.cwd)
+      if (filePaths.length !== requested.length) throw new Error('只能对已共享且可用的工作目录开启文件浏览。')
+      const nextKeys = new Set(filePaths.map(projectKey))
+      const changed = providers !== allProviders || chosen.length !== selected.length ||
+        chosen.some(p => !p.shared || !!p.files !== readable.has(p.id))
       if (!setup && !changed) return state()
-      const ready = await Promise.all(chosen.filter(p => !p.shared).map(p => available(p.cwd)))
+      const ready = await Promise.all(chosen.filter(p => !p.shared || (!p.files && readable.has(p.id)))
+        .map(p => available(p.cwd)))
       check(expected)
       if (ready.includes(false)) throw new Error('目录已变更，请刷新后重新选择。')
       const paths = chosen.map(p => p.cwd)
       const temp = file + '.' + randomUUID() + '.tmp'
       try {
         mkdirSync(dirname(file), { recursive: true })
-        const settings = providers ? { paths, allProviders: true } : paths
+        const settings = filePaths.length ? { paths, allProviders: providers, filePaths } :
+          providers ? { paths, allProviders: true } : paths
         writeFileSync(temp, JSON.stringify(settings), { flag: 'wx', mode: 0o600 })
         renameSync(temp, file)
       } catch {
         throw new Error('无法保存共享范围，请检查电脑上的目录权限。')
       } finally { rmSync(temp, { force: true }) }
       selected = paths
+      fileKeys = nextKeys
       allProviders = providers
       setup = false
-      if (changed) active = roots(paths, providers)
+      if (changed) active = activeProjects()
       catalog = [...choices.values()].filter(p => allowed.has(p.id) || !pending.has(p.id))
-        .map(p => ({ ...p, shared: allowed.has(p.id) }))
+        .map(p => ({ ...p, shared: allowed.has(p.id), files: readable.has(p.id) }))
       pending.clear()
       revision = randomUUID()
       return state()

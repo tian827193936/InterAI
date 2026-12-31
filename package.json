@@ -1,6 +1,6 @@
 {
   "name": "interai",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,7 +11,7 @@
     "prestart": "npm run build",
     "start": "node src/server.ts",
     "stop": "node src/stop.ts",
-    "test:browser": "node --test test/browser.mjs test/projects-browser.mjs test/tasks-browser.mjs",
+    "test:browser": "node --test test/browser.mjs test/projects-browser.mjs test/tasks-browser.mjs test/workspace-browser.mjs",
     "test:android": "node test/android-browser.mjs",
     "verify:web": "node test/verify-web.mjs",
     "verify:image": "node test/verify-web.mjs --image",

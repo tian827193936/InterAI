@@ -149,7 +149,7 @@ onUnmounted(() => { sequence++; clearInterval(tick) })
         <p v-else-if="data.paused" class="description">原局域网地址暂时不可用，恢复后会自动重连。若要改用新地址，请关闭原局域网入口并重新配对，或切换到 Tailscale。</p>
         <p v-else class="description">请将手机和电脑连接到同一个可信 Wi-Fi。</p>
         <div class="scope">
-          <FolderClosed :size="16" /><span>{{ projects.map(p => p.name).join('、') || '暂无共享项目，请先在「管理项目」中选择目录' }}</span>
+          <FolderClosed :size="16" /><span>{{ projects.map(p => p.name + (p.files ? '（含文件与 Git）' : '')).join('、') || '暂无共享项目，请先在「管理项目」中选择目录' }}</span>
         </div>
         <p class="access-note">配对后可操作以上项目中的会话，已有会话保留原权限。请勿分享配对码。</p>
         <template v-if="!remote && !data.ip">

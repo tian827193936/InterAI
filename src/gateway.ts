@@ -355,7 +355,7 @@ export async function startGateway(config: Settings) {
     if (path === '/api/projects' && config.projects) {
       const previous = config.projects.current()
       let result
-      try { result = await config.projects.save(input.revision, input.ids, input.allProviders) }
+      try { result = await config.projects.save(input.revision, input.ids, input.allProviders, input.fileIds) }
       catch (error) {
         return json(res, { error: error instanceof Error ? error.message : '无法保存共享范围。' }, 409)
       }

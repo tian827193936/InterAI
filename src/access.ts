@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import type { Action, Request } from './protocol.ts'
+import type { WorkspaceQuery } from './workspace-types.ts'
 import { validImages } from './image-input.ts'
 
 export const sessionSeconds = 12 * 3600
@@ -84,6 +85,21 @@ const id = (s: unknown): s is string =>
   typeof s === 'string' && s.length > 0 && s.length <= 200 && !/[\x00-\x1f]/.test(s)
 const cursor = (s: unknown): s is string => typeof s === 'string' && !!s && s.length <= 4096
 
+function workspaceQuery(value: unknown): WorkspaceQuery | undefined {
+  if (!value || typeof value !== 'object') return
+  const { kind, path, offset, staged } = value as Record<string, unknown>
+  if (kind === 'status') return { kind }
+  if (typeof path !== 'string' || path.length > 4096 || /[\x00-\x1f]/.test(path)) return
+  if (kind === 'tree') {
+    if (offset === undefined) return { kind, path }
+    if (typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 && offset <= 10_000) {
+      return { kind, path, offset }
+    }
+  }
+  if (kind === 'file' && path) return { kind, path }
+  if (kind === 'diff' && path && typeof staged === 'boolean') return { kind, path, staged }
+}
+
 // Reconstruct an allowlisted action. Extra fields never become Codex parameters.
 export function parseRequest(raw: string): Request | undefined {
   let data
@@ -93,6 +109,11 @@ export function parseRequest(raw: string): Request | undefined {
   const { type, threadId, projectId, text, turnId, approvalId, allow } = a
   let action: Action | undefined
   switch (type) {
+    case 'workspace': {
+      const query = workspaceQuery(a.query)
+      if (id(projectId) && query) action = { type, projectId, query }
+      break
+    }
     case 'ping':
     case 'tasks':
     case 'release':

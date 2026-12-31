@@ -12,7 +12,7 @@ const profiles = [
 ]
 
 // Exercise the packaged UI and Android bridge contract without a phone, server or real network.
-async function fixture(t, imageInput, health = false) {
+async function fixture(t, imageInput, health = false, workspace = false) {
   const browser = await chromium.launch({ channel: 'chrome' })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true })
@@ -27,12 +27,12 @@ async function fixture(t, imageInput, health = false) {
     }
     return route.fulfill({ path: 'dist' + (url.pathname === '/' ? '/index.html' : url.pathname) })
   })
-  await page.addInitScript(({ profiles, imageInput, health }) => {
+  await page.addInitScript(({ profiles, imageInput, health, workspace }) => {
     const mock = window.mock = {
       paired: false, fingerprint: profiles[0].fingerprint, offline: false,
       drop: '', actions: [], connections: [], addresses: [],
       permission: 'disabled', watches: [], notification: '', opened: [],
-      picks: [], sent: [], parts: 0,
+      picks: [], sent: [], parts: 0, queries: [], previewChunks: 0,
       network: { type: 'wifi', vpn: true, tailscale: 'likely' },
       silentSocket: null, lostPings: [], releaseVisits: 0
     }
@@ -82,6 +82,7 @@ async function fixture(t, imageInput, health = false) {
             const total = Math.ceil(raw.length / 65536)
             if (total === 1) return window.__interAIReceive(message)
             for (let i = 0; i < total; i++) {
+              if (event.workspace?.kind === 'file') mock.previewChunks++
               window.__interAIChunk(i, total, raw.slice(i * 65536, (i + 1) * 65536))
             }
           }
@@ -98,7 +99,9 @@ async function fixture(t, imageInput, health = false) {
           reply({ ok: true })
           if (method === 'open') {
             mock.connections.push(socketId)
-            push({ type: 'ready', host: 'System', imageInput, projects: [{ name: 'InterAI', id: 'p0' }],
+            push({ type: 'ready', host: 'System', imageInput,
+              projects: [{ name: 'InterAI', id: 'p0', ...(workspace ? { files: true } : {}) }],
+              ...(workspace ? { workspace: true } : {}),
               ...(health ? { serverVersion: '0.7.1' } : {}) })
           }
           if (method !== 'send') return
@@ -118,6 +121,21 @@ async function fixture(t, imageInput, health = false) {
             return window.__interAIReceive({ socketId, type: 'close', code: 1006 })
           }
           if (type === 'list') push({ type: 'list', projectId: 'p0', threads: [] })
+          if (workspace && type === 'workspace') {
+            const { projectId, query } = request.action
+            mock.queries.push({ projectId, query })
+            const { kind, path } = query
+            if (kind === 'tree') {
+              const entries = path ? [{ name: '示例.ts', directory: false }] : [{ name: 'src', directory: true }]
+              return push({ type: 'ack', id: request.id, workspace: { kind, path, entries } })
+            }
+            if (kind === 'file') {
+              const text = 'export const example = "' + 'a'.repeat(65536) + '中文结尾🚀"'
+              return push({ type: 'ack', id: request.id, workspace: {
+                kind, path, text, size: new TextEncoder().encode(text).length, truncated: false
+              } })
+            }
+          }
           if (type === 'create' || type === 'open') {
             const threadId = type === 'create' ? 't' : request.action.threadId
             if (type === 'open') mock.opened.push({ url, threadId })
@@ -134,7 +152,7 @@ async function fixture(t, imageInput, health = false) {
         })
       }
     }
-  }, { profiles, imageInput, health })
+  }, { profiles, imageInput, health, workspace })
   const button = name => page.getByRole('button', { name, exact: true })
   const pair = page.getByLabel('配对码')
   const ready = page.getByText('熟悉项目')
@@ -155,6 +173,8 @@ test('Android pairing, reconnect, computer selection and certificate verificatio
   const banner = page.locator('.banner')
   // A 0.5 server does not offer image input, even if the native picker is present.
   assert.equal(await button('添加图片').count(), 0)
+  assert.equal(await button('项目浏览').count(), 0)
+  assert.equal((await state()).actions.includes('workspace'), false)
 
   // A dropped list refresh should only show the transient reconnect banner.
   await page.evaluate(() => {
@@ -285,6 +305,40 @@ test('Android network changes recover a silent connection, preserve drafts and o
   assert.equal((await state()).releaseVisits, 0)
   await release.click()
   assert.equal((await state()).releaseVisits, 1)
+  assert.deepEqual(errors, [])
+})
+
+test('Android 项目浏览分块接收代码，硬件返回键逐级退出，保留草稿且不触发 Codex 操作', async t => {
+  const { page, button, draft, state, errors } = await fixture(t, true, false, true)
+  const viewer = page.getByRole('dialog', { name: '项目浏览' })
+  const back = () => page.evaluate(() => window.__interAIBack())
+  const text = '打开文件前的未发送草稿'
+  await draft.fill(text)
+  assert.deepEqual((await state()).queries, [])
+  await button('项目浏览').click()
+  await button('打开目录 src').click()
+  await button('查看文件 示例.ts').click()
+  const code = viewer.getByTestId('workspace-code')
+  await code.waitFor()
+  assert.ok((await state()).previewChunks > 1)
+  assert.ok(await code.evaluate(el => el.textContent === 'export const example = "' + 'a'.repeat(65536) + '中文结尾🚀"'))
+  assert.equal(await back(), true)
+  await button('查看文件 示例.ts').waitFor()
+  assert.equal(await code.count(), 0)
+  assert.equal(await back(), true)
+  await button('打开目录 src').waitFor()
+  assert.equal(await back(), true)
+  await viewer.waitFor({ state: 'hidden' })
+  assert.equal(await back(), false)
+  assert.equal(await draft.inputValue(), text)
+  const { actions, queries } = await state()
+  assert.deepEqual(queries, [
+    { projectId: 'p0', query: { kind: 'tree', path: '' } },
+    { projectId: 'p0', query: { kind: 'tree', path: 'src' } },
+    { projectId: 'p0', query: { kind: 'file', path: 'src/示例.ts' } },
+    { projectId: 'p0', query: { kind: 'tree', path: '' } }
+  ])
+  assert.deepEqual(actions.filter(action => action !== 'list' && action !== 'workspace'), [])
   assert.deepEqual(errors, [])
 })
 

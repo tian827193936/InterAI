@@ -1,5 +1,6 @@
 import { computed, onUnmounted, reactive, ref } from 'vue'
-import type { Action, Project, Push, Snapshot, Task, TaskPage, Thread } from '../src/protocol.ts'
+import type { Action, Project, Push, Snapshot, Task, TaskPage, Thread, WorkspaceAction } from '../src/protocol.ts'
+import type { WorkspaceQuery, WorkspaceResult } from '../src/workspace-types.ts'
 import { limitPreviews } from '../src/images.ts'
 import { android, androidApi, AndroidSocket, computer } from './android.ts'
 
@@ -26,6 +27,7 @@ export function useConsole(expired: () => void) {
   const latency = ref<number>()
   const latest = ref<string | null>()
   const taskCenter = ref(false)
+  const workspace = ref(false)
   const taskPage = ref<TaskPage>()
   const taskError = ref('')
   const loadingTasks = ref(false)
@@ -66,16 +68,22 @@ export function useConsole(expired: () => void) {
   let generation = 0
   let sequence = 0
   const interrupted = Symbol('interrupted')
-  const pending = new Map<number, (error?: string | typeof interrupted) => void>()
+  const pending = new Map<number, (error?: string | typeof interrupted, data?: WorkspaceResult) => void>()
 
+  function request(action: WorkspaceAction, deadline?: number): Promise<WorkspaceResult>
+  function request(action: Exclude<Action, WorkspaceAction>, deadline?: number): Promise<void>
   function request(action: Action, deadline?: number) {
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<void | WorkspaceResult>((resolve, reject) => {
       const ws = socket
       if (!ws || ws.readyState !== WebSocket.OPEN || !online.value) return reject(new Error('连接中断，请稍后重试。'))
       const id = ++sequence
       const probe = action.type === 'ping' || action.type === 'release' || action.type === 'tasks'
       const readOnly = probe || action.type === 'list' || action.type === 'history' || action.type === 'open'
       const timer = window.setTimeout(() => {
+        if (action.type === 'workspace') {
+          pending.get(id)?.('项目读取超时，请刷新重试。')
+          return
+        }
         if (probe) {
           pending.get(id)?.('连接检测超时')
           return
@@ -83,9 +91,14 @@ export function useConsole(expired: () => void) {
         pending.get(id)?.(readOnly ? interrupted : '等待电脑响应超时，请核对记录后再试。')
         ws.close()
       }, deadline ?? (action.type === 'send' && action.images?.length ? 120_000 : 45_000))
-      pending.set(id, reason => {
+      pending.set(id, (reason, data) => {
         clearTimeout(timer)
         pending.delete(id)
+        if (action.type === 'workspace') {
+          if (typeof reason === 'string') return reject(new Error(reason))
+          if (reason === interrupted || data?.kind !== action.query.kind) return reject(new Error('项目连接已断开。'))
+          return resolve(data)
+        }
         // The connection banner covers interrupted reads. Only writes have an uncertain outcome.
         if (reason === interrupted) {
           if (readOnly) resolve()
@@ -95,6 +108,10 @@ export function useConsole(expired: () => void) {
       })
       ws.send(JSON.stringify({ id, action }))
     })
+  }
+
+  function loadWorkspace(projectId: string, query: WorkspaceQuery) {
+    return request({ type: 'workspace', projectId, query }, 20_000)
   }
 
   async function probeConnection(deadline = 8000) {
@@ -264,7 +281,7 @@ export function useConsole(expired: () => void) {
   function receive(e: Push) {
     const view = state.value
     switch (e.type) {
-      case 'ack': return pending.get(e.id)?.(e.error)
+      case 'ack': return pending.get(e.id)?.(e.error, e.workspace)
       case 'release': latest.value = e.version; return
       case 'tasks':
         taskPage.value = e.data
@@ -274,6 +291,7 @@ export function useConsole(expired: () => void) {
       case 'ready': {
         online.value = true
         taskCenter.value = e.taskCenter === true
+        workspace.value = e.workspace === true
         serverVersion.value = e.serverVersion || ''
         if (serverVersion.value) {
           void probeConnection()
@@ -349,6 +367,7 @@ export function useConsole(expired: () => void) {
 
   function disconnect() {
     generation++
+    workspace.value = false
     taskPage.value = undefined
     loadingTasks.value = false
     taskError.value = ''
@@ -409,6 +428,7 @@ export function useConsole(expired: () => void) {
   }
   onUnmounted(disconnect)
   return { host, online, serverVersion, latency, latest, checkRelease, probeConnection,
+    workspace, loadWorkspace,
     taskCenter, taskPage, taskError, loadingTasks, refreshTasks, interruptTask,
     projects, threads, paging, loading, searching, searchAll, busy, loadingHistory, error,
     state, draft, images, imageEnabled, connect, reset, report, history, list, refresh, open, fresh, send, stop, decide }

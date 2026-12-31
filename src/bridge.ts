@@ -27,7 +27,7 @@ type View = {
 
 class UserError extends Error {}
 
-type BridgeAction = Exclude<Action, {type: 'ping' | 'release' | 'tasks'}>
+type BridgeAction = Exclude<Action, {type: 'ping' | 'release' | 'tasks' | 'workspace'}>
 const errors: Record<BridgeAction['type'], string> = {
   list: '无法获取会话列表，请刷新重试。',
   open: '无法打开会话，请检查电脑上的 Codex 是否在线。',

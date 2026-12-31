@@ -1,4 +1,6 @@
-export type Project = { id: string; name: string }
+import type { WorkspaceQuery, WorkspaceResult } from './workspace-types.ts'
+
+export type Project = { id: string; name: string; files?: boolean }
 export type TaskStatus = 'running' | 'approval' | 'completed' | 'failed' | 'interrupted'
 export type Task = {
   threadId: string; projectId: string; title: string; status: TaskStatus
@@ -20,7 +22,9 @@ export type Snapshot = {
   thread: Thread; items: ChatItem[]; turnId: string | null; approvals: Approval[]
   cursor?: string | null; model?: string
 }
+export type WorkspaceAction = { type: 'workspace'; projectId: string; query: WorkspaceQuery }
 export type Action =
+  | WorkspaceAction
   | { type: 'tasks' }
   | { type: 'ping' }
   | { type: 'release' }
@@ -40,7 +44,7 @@ export type Update =
   | { type: 'approvals'; threadId: string; approvals: Approval[] }
   | { type: 'error'; message: string }
 export type Request = { id: number; action: Action }
-export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean; serverVersion?: string; taskCenter?: boolean }
+export type Push = Update | { type: 'ready'; projects: Project[]; host: string; imageInput?: boolean; serverVersion?: string; taskCenter?: boolean; workspace?: boolean }
   | { type: 'tasks'; data: TaskPage }
   | { type: 'release'; version: string | null }
-  | { type: 'ack'; id: number; error?: string }
+  | { type: 'ack'; id: number; error?: string; workspace?: WorkspaceResult }
